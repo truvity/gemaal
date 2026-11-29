@@ -93,6 +93,7 @@ func (e *Engine) planFromView(ctx context.Context, view *View, narrow Narrow) (*
 
 		e.sweepSSM(ctx, view.At, live, narrow, plan)
 		e.sweepS3(ctx, view.At, live, narrow, plan)
+		e.sweepCNPG(ctx, view.At, view, live, narrow, plan)
 	}
 
 	sortActions(plan.Delete)

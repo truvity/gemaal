@@ -103,6 +103,38 @@ type (
 		DeletePrefix(ctx context.Context, bucket, prefix string) (int, error)
 	}
 
+	// CNPGObject is the sliver of a CloudNativePG Database or
+	// DatabaseRole the sweep reads.
+	CNPGObject struct {
+		// Kind is KindCNPGDatabase or KindCNPGDatabaseRole.
+		Kind      Kind
+		Namespace string
+		Name      string
+		// Release is the meta.helm.sh/release-name annotation: the helm
+		// release that installed the object. Empty when absent.
+		Release string
+		// ReclaimPolicy is spec.databaseReclaimPolicy (a Database) or
+		// spec.databaseRoleReclaimPolicy (a DatabaseRole); empty means
+		// the operator's default, retain.
+		ReclaimPolicy string
+		// Created is metadata.creationTimestamp.
+		Created time.Time
+		// Deleting is true when metadata.deletionTimestamp is set.
+		Deleting bool
+	}
+
+	// CNPGClient lists and removes the CloudNativePG objects of one
+	// namespace.
+	CNPGClient interface {
+		ListCNPG(ctx context.Context, namespace string) ([]CNPGObject, error)
+		// SetReclaimDelete patches the object's reclaim policy to
+		// "delete", so removing the object drops the database or role.
+		SetReclaimDelete(ctx context.Context, kind Kind, namespace, name string) error
+		// DeleteCNPG deletes the object without waiting for its
+		// finalizer (the operator finishes it).
+		DeleteCNPG(ctx context.Context, kind Kind, namespace, name string) error
+	}
+
 	// SSMClient enumerates and deletes under ONE root.
 	SSMClient interface {
 		ListParameters(ctx context.Context, root string, visit func(Parameter) error) error

@@ -167,7 +167,7 @@ func TestUninstallArgv(t *testing.T) {
 	}, s.calls[0])
 }
 
-func TestUninstallPairReverseOrderAndResilience(t *testing.T) {
+func TestUninstallPairReverseOrderStopsAtAFailure(t *testing.T) {
 	s := &stubRunner{}
 	s.on("helm uninstall url-shortener --namespace", "", errors.New("app refused"))
 
@@ -176,10 +176,65 @@ func TestUninstallPairReverseOrderAndResilience(t *testing.T) {
 	err := c.UninstallPair(context.Background(), Tenant{Namespace: "emp-jdoe", Release: "url-shortener"})
 	require.Error(t, err, "the app failure must surface")
 
-	require.Len(t, s.calls, 2, "the infra uninstall still runs after the app one fails")
+	require.Len(t, s.calls, 1, "neither -infra nor -db goes while the app may still be connected")
 	assert.Contains(t, s.joined()[0], "uninstall url-shortener --namespace",
 		"the app uninstalls FIRST so it never outlives its infrastructure")
-	assert.Contains(t, s.joined()[1], "uninstall url-shortener-infra --namespace")
+}
+
+func TestUninstallPairRemovesTheWholeRingInOrder(t *testing.T) {
+	s := &stubRunner{}
+	c := &Cluster{Runner: s}
+
+	require.NoError(t, c.UninstallPair(context.Background(), Tenant{Namespace: "emp-jdoe", Release: "shop-emp-abcde"}))
+
+	require.Len(t, s.calls, 3)
+	assert.Contains(t, s.joined()[0], "uninstall shop-emp-abcde --namespace")
+	assert.Contains(t, s.joined()[1], "uninstall shop-emp-abcde-infra --namespace")
+	assert.Contains(t, s.joined()[2], "uninstall shop-emp-abcde-db --namespace", "the database release goes LAST")
+}
+
+func TestInstallPairInstallsTheDatabaseFirstWithItsOwnValues(t *testing.T) {
+	s := &stubRunner{}
+	c := &Cluster{Runner: s}
+
+	err := c.InstallPair(context.Background(), Tenant{Namespace: "emp-jdoe", Release: "shop-emp-abcde"}, Pair{
+		DBChart:       "oci://charts.example/database",
+		DBVersion:     "1.2.3",
+		DBValuesFiles: []string{"db.yaml"},
+		DBSet:         []string{"slot.component=shop"},
+		InfraChart:    "infra.tgz",
+		AppChart:      "app.tgz",
+		ValuesFiles:   []string{"app.yaml"},
+		Labels:        Labels{ExecutionID: "r12-a1"},
+	})
+	require.NoError(t, err)
+
+	require.Len(t, s.calls, 3)
+	calls := s.joined()
+	assert.Contains(t, calls[0], "--install shop-emp-abcde-db oci://charts.example/database",
+		"the database release installs FIRST — infra and the app's migrations need it")
+	assert.Contains(t, calls[0], "--version 1.2.3")
+	assert.Contains(t, calls[0], "--values db.yaml")
+	assert.Contains(t, calls[0], "--set slot.component=shop")
+	assert.NotContains(t, calls[0], "app.yaml", "the application's values never reach the database chart")
+	assert.Contains(t, calls[1], "--install shop-emp-abcde-infra infra.tgz")
+	assert.Contains(t, calls[2], "--install shop-emp-abcde app.tgz")
+
+	for _, call := range calls {
+		assert.Contains(t, call, "gemaal.io/execution-id=r12-a1", "every member carries the ledger")
+	}
+}
+
+func TestInstallPairStopsWhenTheDatabaseFails(t *testing.T) {
+	s := &stubRunner{}
+	s.on("helm upgrade --install shop-ci-1-db", "", errors.New("boom"))
+
+	c := &Cluster{Runner: s}
+
+	err := c.InstallPair(context.Background(), Tenant{Namespace: "ci-example", Release: "shop-ci-1"},
+		Pair{DBChart: "db.tgz", InfraChart: "infra.tgz", AppChart: "app.tgz"})
+	require.Error(t, err)
+	assert.Len(t, s.calls, 1, "nothing installs on top of a failed database release")
 }
 
 func TestClusterValuesFile(t *testing.T) {

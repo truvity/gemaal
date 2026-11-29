@@ -93,10 +93,35 @@ func (e *Engine) Apply(ctx context.Context, plan *Plan, confirm bool, source str
 
 	var errs []error
 
+	// A failed member stops its tenant's later orders: an application
+	// that did not uninstall may still be connected, so its
+	// infrastructure and its database stay until a later tick (or a
+	// person) gets the application out. The same rule holds for a
+	// Database whose removal failed: its roles stay.
+	failedAt := map[gateKey]int{}
+
 	for i := range actions {
 		action := actions[i]
 
+		key, gated := gateOf(action)
+		if failed, ok := failedAt[key]; gated && ok && failed < action.Order {
+			result := ActionResult{
+				Action: action,
+				Err:    fmt.Sprintf("skipped: an earlier member of %s (order %d) failed", action.Item.Tenant, failed),
+			}
+
+			record.Results = append(record.Results, result)
+			e.logDeletion(ctx, action, result, false)
+
+			continue
+		}
+
 		deleted, err := e.execute(ctx, action)
+		if err != nil && gated {
+			if failed, ok := failedAt[key]; !ok || action.Order < failed {
+				failedAt[key] = action.Order
+			}
+		}
 
 		result := ActionResult{Action: action, Executed: err == nil, Deleted: deleted}
 		if err != nil {
@@ -110,6 +135,26 @@ func (e *Engine) Apply(ctx context.Context, plan *Plan, confirm bool, source str
 	}
 
 	return record, errors.Join(errs...)
+}
+
+// gateKey groups the actions whose order is a dependency: one tenant's
+// ring of helm releases, or one tenant's CloudNativePG objects.
+type gateKey struct {
+	group  string
+	tenant Tenant
+}
+
+// gateOf returns the dependency group of an action; artifact prefixes
+// (S3, SSM) have none.
+func gateOf(action Action) (gateKey, bool) {
+	switch action.Item.Kind {
+	case KindHelmRelease:
+		return gateKey{group: "ring", tenant: action.Item.Tenant}, true
+	case KindCNPGDatabase, KindCNPGDatabaseRole:
+		return gateKey{group: "cnpg", tenant: action.Item.Tenant}, true
+	default:
+		return gateKey{}, false
+	}
 }
 
 // authorize re-derives reachability from the configuration and this
@@ -167,6 +212,9 @@ func (e *Engine) authorize(action Action, plan *Plan) error {
 
 		return fmt.Errorf("%w: %q is not a tenant prefix in an allow-listed bucket", ErrOutOfReach, action.Item.ID)
 
+	case KindCNPGDatabase, KindCNPGDatabaseRole:
+		return e.authorizeCNPG(action, plan)
+
 	default:
 		return fmt.Errorf("%w: unknown item kind %q", ErrOutOfReach, action.Item.Kind)
 	}
@@ -208,6 +256,9 @@ func (e *Engine) execute(ctx context.Context, action Action) (int, error) {
 		}
 
 		return e.S3.DeletePrefix(ctx, bucket, rest)
+
+	case KindCNPGDatabase, KindCNPGDatabaseRole:
+		return e.executeCNPG(ctx, action)
 
 	default:
 		return 0, fmt.Errorf("unknown item kind %q", action.Item.Kind)

@@ -46,8 +46,9 @@ func (e ErrTenantClaimed) Error() string {
 //   - Apply re-authorizes every action against the configured reach —
 //     a namespace outside the tier selection refuses, whatever the
 //     caller asked;
-//   - ring3 still drains before ring2 (ringOrder), and confirm=false
-//     dry-runs exactly like a sweep.
+//   - ring3 still drains before ring2, and ring2 before the database
+//     release (ringOrder); a failed member stops the later ones; and
+//     confirm=false dry-runs exactly like a sweep.
 func (e *Engine) Decommission(ctx context.Context, namespace, release string, confirm bool) (*SweepRecord, error) {
 	view, err := e.View(ctx)
 	if err != nil {

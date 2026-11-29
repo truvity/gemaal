@@ -83,6 +83,13 @@ type Tier struct {
 type AllowList struct {
 	S3Buckets []string `yaml:"s3Buckets"`
 	SSMRoots  []string `yaml:"ssmRoots"`
+
+	// CNPG turns on the orphan sweep of CloudNativePG Database and
+	// DatabaseRole objects in tier-selected namespaces. Only objects an
+	// EPHEMERAL database release installed are in reach: the helm
+	// release annotation must name "<component>-ci-<digits>-db" or
+	// "<component>-emp-<5 letters>-db". Off by default.
+	CNPG bool `yaml:"cnpg"`
 }
 
 // Identity is the service-side resolution authority's data: the

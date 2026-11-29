@@ -141,8 +141,11 @@ func TestApplyRecordsPartialFailures(t *testing.T) {
 		}
 	}
 
-	assert.Equal(t, 1, failed, "the failure is recorded; the rest of the plan still ran")
-	assert.Contains(t, helm.uninstalled, "emp-idle/myapp-infra")
+	assert.Equal(t, 2, failed, "the failure is recorded, and the tenant's later member is recorded as skipped")
+	assert.NotContains(t, helm.uninstalled, "emp-idle/myapp-infra",
+		"the infra stays while the app that failed to go may still be connected")
+	assert.Contains(t, helm.uninstalled, "ci-truvity-bar/r1-a1", "other tenants still ran")
+	assert.Len(t, ssm.deleted, 1, "the artifact sweep still ran")
 }
 
 // TestHistoryRecord_CollapsesQuietRuns: a day of no-op loop ticks must

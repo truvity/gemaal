@@ -112,6 +112,12 @@ func wire(ctx context.Context, cfg *config.Config, log *slog.Logger) (*service.S
 		eng.S3 = s3Client
 	}
 
+	// The CloudNativePG orphan sweep reads and deletes through kubectl,
+	// like the rest of the cluster side.
+	if cfg.AllowList.CNPG {
+		eng.CNPG = execClient
+	}
+
 	// TokenReview needs the cluster; outside one (local development) only
 	// issuer-signed tokens authenticate.
 	var reviewer authn.TokenReviewer

@@ -104,6 +104,10 @@ config:
     s3Buckets: []
     ssmRoots:
       - /test/
+    # The CloudNativePG orphan sweep: Database and DatabaseRole objects
+    # an ephemeral database release ("<component>-ci-<digits>-db",
+    # "<component>-emp-<5 letters>-db") left behind. Off by default.
+    cnpg: false
   # The deployer renders the email→slug map from the personnel source.
   identity:
     personalNamespace: emp-{slug}

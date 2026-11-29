@@ -370,3 +370,119 @@ func (c ExecClient) Lease(ctx context.Context, namespace, name string) (Lease, e
 		DurationSeconds: lease.Spec.LeaseDurationSeconds,
 	}, nil
 }
+
+// ListCNPG lists the CloudNativePG Database and DatabaseRole objects of
+// one namespace (two `kubectl get`s). A missing CRD or a refused list is
+// an error the sweep records as a problem: it can only remove candidates.
+func (c ExecClient) ListCNPG(ctx context.Context, namespace string) ([]CNPGObject, error) {
+	var objects []CNPGObject
+
+	for _, kind := range []Kind{KindCNPGDatabase, KindCNPGDatabaseRole} {
+		res, _ := cnpgResource(kind)
+
+		out, err := c.runner().Output(ctx, c.kubectl("get", res, "--namespace", namespace, "-o", "json")...)
+		if err != nil {
+			return nil, err
+		}
+
+		parsed, err := parseCNPGList(kind, namespace, out)
+		if err != nil {
+			return nil, err
+		}
+
+		objects = append(objects, parsed...)
+	}
+
+	return objects, nil
+}
+
+// parseCNPGList reads one `kubectl get <cnpg resource> -o json` list.
+func parseCNPGList(kind Kind, namespace, out string) ([]CNPGObject, error) {
+	var list struct {
+		Items []struct {
+			Metadata struct {
+				Name              string            `json:"name"`
+				Annotations       map[string]string `json:"annotations"`
+				CreationTimestamp string            `json:"creationTimestamp"`
+				DeletionTimestamp string            `json:"deletionTimestamp"`
+			} `json:"metadata"`
+			Spec struct {
+				DatabaseReclaimPolicy     string `json:"databaseReclaimPolicy"`
+				DatabaseRoleReclaimPolicy string `json:"databaseRoleReclaimPolicy"`
+			} `json:"spec"`
+		} `json:"items"`
+	}
+
+	if err := json.Unmarshal([]byte(out), &list); err != nil {
+		return nil, fmt.Errorf("parse %s list for namespace %q: %w", kind, namespace, err)
+	}
+
+	objects := make([]CNPGObject, 0, len(list.Items))
+
+	for _, item := range list.Items {
+		created, err := time.Parse(time.RFC3339, item.Metadata.CreationTimestamp)
+		if err != nil {
+			// An unreadable age is never "old": skip the object.
+			continue
+		}
+
+		reclaim := item.Spec.DatabaseReclaimPolicy
+		if kind == KindCNPGDatabaseRole {
+			reclaim = item.Spec.DatabaseRoleReclaimPolicy
+		}
+
+		objects = append(objects, CNPGObject{
+			Kind:          kind,
+			Namespace:     namespace,
+			Name:          item.Metadata.Name,
+			Release:       item.Metadata.Annotations[releaseAnnotation],
+			ReclaimPolicy: reclaim,
+			Created:       created,
+			Deleting:      item.Metadata.DeletionTimestamp != "",
+		})
+	}
+
+	return objects, nil
+}
+
+// SetReclaimDelete patches the reclaim policy to "delete" (a merge
+// patch on the one field the kind has).
+func (c ExecClient) SetReclaimDelete(ctx context.Context, kind Kind, namespace, name string) error {
+	res, ok := cnpgResource(kind)
+	if !ok {
+		return fmt.Errorf("not a cnpg kind: %q", kind)
+	}
+
+	field := "databaseReclaimPolicy"
+	if kind == KindCNPGDatabaseRole {
+		field = "databaseRoleReclaimPolicy"
+	}
+
+	_, err := c.runner().Output(ctx, c.kubectl(
+		"patch", res, name,
+		"--namespace", namespace,
+		"--type", "merge",
+		"--patch", fmt.Sprintf(`{"spec":{%q:"delete"}}`, field),
+	)...)
+
+	return err
+}
+
+// DeleteCNPG deletes one object without waiting for its finalizer: the
+// operator drops the database or role and removes the finalizer, and a
+// stalled finalizer must not hold the housekeeping tick.
+func (c ExecClient) DeleteCNPG(ctx context.Context, kind Kind, namespace, name string) error {
+	res, ok := cnpgResource(kind)
+	if !ok {
+		return fmt.Errorf("not a cnpg kind: %q", kind)
+	}
+
+	_, err := c.runner().Output(ctx, c.kubectl(
+		"delete", res, name,
+		"--namespace", namespace,
+		"--ignore-not-found",
+		"--wait=false",
+	)...)
+
+	return err
+}

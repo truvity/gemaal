@@ -52,6 +52,13 @@ allowList:
   # not test-shaped refuses to load, and /secrets is refused outright.
   ssmRoots:
     - /test/
+  # The CloudNativePG orphan sweep: Database and DatabaseRole objects in
+  # tier-selected namespaces whose helm release annotation names an
+  # ephemeral database release ("<component>-ci-<digits>-db" or
+  # "<component>-emp-<5 letters>-db") that no longer exists, once past
+  # the grace. Anything else — no annotation, a primary or preview
+  # lane's release — is reported, never touched. Off by default.
+  cnpg: false
 
 # The resolution authority's data: the deployer renders the email→slug
 # map from the same personnel source that feeds cluster RBAC.

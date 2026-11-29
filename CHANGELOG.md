@@ -3,6 +3,28 @@
 One heading per release; full detail lives in the [release
 notes](https://github.com/truvity/gemaal/releases) and the git history.
 
+## v0.27.0
+
+- **Feature: the database release joins the ring.** `<release>-db` (a
+  database and its roles from the platform's database chart) is a member
+  of the same tenant as `<release>` and `<release>-infra`: one TTL across
+  all three, one ledger merged in ring order, one keep-until. Teardown
+  goes app, then `-infra`, then `-db`, and **stops at the first failed
+  member** — the service, `Decommission`, and `gemaalctl uninstall` /
+  `decommission` alike (before, the infra uninstall ran even after the
+  app's failed). `gemaalctl install --db-chart` (with `--db-values`,
+  `--db-set`, `--db-version`) installs `<release>-db` first, with its own
+  values.
+- **Feature: the CloudNativePG orphan sweep** (`allowList.cnpg`, off by
+  default). Database and DatabaseRole objects in tier-selected namespaces
+  whose helm release annotation names an ephemeral database release
+  (`<component>-ci-<digits>-db`, `<component>-emp-<5 letters>-db`) that no
+  longer exists are deleted once past the grace, the Database before its
+  roles, with the reclaim policy patched to `delete` first. Anything else
+  is reported, never touched. The chart's watch role can now get and list
+  `databases` and `databaseroles` (postgresql.cnpg.io); deleting stays
+  the sweep role's.
+
 ## v0.26.7
 
 - Dependency updates.
