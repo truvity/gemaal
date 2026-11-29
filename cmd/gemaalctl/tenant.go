@@ -186,7 +186,7 @@ func installCommand() *cli.Command {
 	return &cli.Command{
 		Name: "install",
 		Usage: "helm upgrade --install into the resolved tenant, stamping the gemaal ledger labels " +
-			"(with --infra-chart: the ring pair, infra first)",
+			"(with --db-chart and/or --infra-chart: the ring, db first, then infra, then the app)",
 		Flags: append(tenantFlags(),
 			&cli.StringFlag{
 				Name:     "chart",
@@ -196,6 +196,23 @@ func installCommand() *cli.Command {
 			&cli.StringFlag{
 				Name:  "infra-chart",
 				Usage: "infrastructure (ring2) chart — installs <release>-infra BEFORE <release>",
+			},
+			&cli.StringFlag{
+				Name: "db-chart",
+				Usage: "platform database chart — installs <release>-db FIRST, with its own " +
+					"--db-values/--db-set/--db-version (never the application's values)",
+			},
+			&cli.StringSliceFlag{
+				Name:  "db-values",
+				Usage: "passed to helm --values for the <release>-db release only",
+			},
+			&cli.StringSliceFlag{
+				Name:  "db-set",
+				Usage: "passed to helm --set for the <release>-db release only",
+			},
+			&cli.StringFlag{
+				Name:  "db-version",
+				Usage: "chart version of --db-chart (required for an OCI reference)",
 			},
 			&cli.StringFlag{
 				Name:  "ttl",
@@ -270,13 +287,19 @@ func installCommand() *cli.Command {
 
 			cluster := &harness.Cluster{Kubecontext: opts.Kubecontext, Kubeconfig: opts.Kubeconfig, Runner: runner}
 
-			if infra := cmd.String("infra-chart"); infra != "" {
+			infra, db := cmd.String("infra-chart"), cmd.String("db-chart")
+
+			if infra != "" || db != "" {
 				err = cluster.InstallPair(ctx, tenant, harness.Pair{
-					InfraChart:  infra,
-					AppChart:    cmd.String("chart"),
-					ValuesFiles: values,
-					Set:         cmd.StringSlice("set"),
-					Labels:      labels,
+					InfraChart:    infra,
+					AppChart:      cmd.String("chart"),
+					ValuesFiles:   values,
+					Set:           cmd.StringSlice("set"),
+					DBChart:       db,
+					DBValuesFiles: cmd.StringSlice("db-values"),
+					DBSet:         cmd.StringSlice("db-set"),
+					DBVersion:     cmd.String("db-version"),
+					Labels:        labels,
 				})
 			} else {
 				err = cluster.Install(ctx, tenant.Namespace, harness.Install{
@@ -361,7 +384,7 @@ func runBuildHook(
 func decommissionCommand() *cli.Command {
 	return &cli.Command{
 		Name: "decommission",
-		Usage: "uninstall the resolved tenant's ring pair NOW — the explicit end-of-life call; " +
+		Usage: "uninstall the resolved tenant's ring NOW — the explicit end-of-life call; " +
 			"refuses while a suite's claim Lease is live, overrides the tenant's own keep-until",
 		Flags: append(tenantFlags(),
 			&cli.BoolFlag{Name: "dry-run", Usage: "report the claim state and what would be uninstalled, touching nothing"},
@@ -386,8 +409,8 @@ func decommissionCommand() *cli.Command {
 			}
 
 			if cmd.Bool("dry-run") {
-				say(cmd.Root().Writer, "would uninstall %s and %s-infra (where present); no live claim holds it\n",
-					tenant, tenant.Release)
+				say(cmd.Root().Writer, "would uninstall %s, then %s-infra, then %s-db (where present); no live claim holds it\n",
+					tenant, tenant.Release, tenant.Release)
 
 				return nil
 			}
@@ -396,7 +419,7 @@ func decommissionCommand() *cli.Command {
 				return err
 			}
 
-			say(cmd.Root().Writer, "decommissioned %s (and its -infra companion, where present)\n", tenant)
+			say(cmd.Root().Writer, "decommissioned %s (and its -infra and -db members, where present)\n", tenant)
 
 			return nil
 		},
@@ -406,8 +429,8 @@ func decommissionCommand() *cli.Command {
 func uninstallCommand() *cli.Command {
 	return &cli.Command{
 		Name: "uninstall",
-		Usage: "uninstall the resolved tenant's ring pair — <release> first, then <release>-infra; " +
-			"releases that are not there are skipped",
+		Usage: "uninstall the resolved tenant's ring — <release> first, then <release>-infra, then <release>-db; " +
+			"releases that are not there are skipped, and a failure stops the later members",
 		Flags: tenantFlags(),
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			opts, _, err := tenantOptions(cmd)
@@ -426,7 +449,7 @@ func uninstallCommand() *cli.Command {
 				return err
 			}
 
-			say(cmd.Root().Writer, "uninstalled %s (and its -infra companion, where present)\n", tenant)
+			say(cmd.Root().Writer, "uninstalled %s (and its -infra and -db members, where present)\n", tenant)
 
 			return nil
 		},

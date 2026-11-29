@@ -29,6 +29,12 @@ rules:
   - apiGroups: [authentication.k8s.io]
     resources: [tokenreviews]
     verbs: [create]
+  # The CloudNativePG orphan sweep's read set (config.allowList.cnpg):
+  # listing Database and DatabaseRole objects to plan, in shadow mode
+  # too. Patching the reclaim policy and deleting are the sweep role's.
+  - apiGroups: [postgresql.cnpg.io]
+    resources: [databases, databaseroles]
+    verbs: [get, list]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

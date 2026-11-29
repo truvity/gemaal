@@ -282,7 +282,30 @@ func TestInstallPairInstallsInfraFirst(t *testing.T) {
 	assert.Contains(t, s.joined()[1], "--install myapp app.tgz")
 }
 
-func TestUninstallRemovesThePairInReverse(t *testing.T) {
+func TestInstallWithDBChartInstallsTheDatabaseFirst(t *testing.T) {
+	clearTenantEnv(t)
+
+	s := stubTheRunner(t)
+
+	_, err := runCLI(t, "install",
+		"-n", "emp-jdoe", "-r", "myapp",
+		"--chart", "app.tgz", "--infra-chart", "infra.tgz",
+		"--db-chart", "db.tgz", "--db-values", "db.yaml", "--db-set", "slot.lane=emp-jdoex",
+		"-f", "app.yaml",
+	)
+	require.NoError(t, err)
+
+	require.Len(t, s.calls, 3)
+	calls := s.joined()
+	assert.Contains(t, calls[0], "--install myapp-db db.tgz")
+	assert.Contains(t, calls[0], "--values db.yaml")
+	assert.Contains(t, calls[0], "--set slot.lane=emp-jdoex")
+	assert.NotContains(t, calls[0], "app.yaml", "the application's values never reach the database chart")
+	assert.Contains(t, calls[1], "--install myapp-infra infra.tgz")
+	assert.Contains(t, calls[2], "--install myapp app.tgz")
+}
+
+func TestUninstallRemovesTheRingInReverse(t *testing.T) {
 	clearTenantEnv(t)
 
 	s := stubTheRunner(t)
@@ -291,9 +314,10 @@ func TestUninstallRemovesThePairInReverse(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, out, "uninstalled emp-jdoe/myapp")
 
-	require.Len(t, s.calls, 2)
+	require.Len(t, s.calls, 3)
 	assert.Contains(t, s.joined()[0], "helm uninstall myapp --namespace emp-jdoe")
 	assert.Contains(t, s.joined()[1], "helm uninstall myapp-infra --namespace emp-jdoe")
+	assert.Contains(t, s.joined()[2], "helm uninstall myapp-db --namespace emp-jdoe")
 
 	for _, call := range s.joined() {
 		assert.Contains(t, call, "--ignore-not-found")

@@ -2,7 +2,6 @@ package harness
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -284,44 +283,75 @@ func (c *Cluster) Uninstall(ctx context.Context, namespace, release string) erro
 }
 
 // InfraRelease returns the ring2 companion release name for an app
-// release: "<release>-infra" — the derivation is fixed so the pair can
-// never disagree about its own name.
+// release: "<release>-infra" — the derivation is fixed so the ring can
+// never disagree about its own names.
 func InfraRelease(release string) string { return release + "-infra" }
 
-// Pair describes a ring-pair install: the infrastructure chart (ring2)
-// and the application chart (ring3), sharing values and ledger labels.
-// Release names derive from the tenant — app = tenant.Release, infra =
-// InfraRelease of it — and are not configurable separately.
+// DBRelease returns the platform database release name for an app
+// release: "<release>-db" — the database and its roles in the cluster
+// the namespace shares, installed from the platform's database chart.
+func DBRelease(release string) string { return release + "-db" }
+
+// Pair describes a ring install: the optional database release, the
+// infrastructure chart (ring2) and the application chart (ring3), all
+// stamped with the same ledger labels. Release names derive from the
+// tenant — app = tenant.Release, infra = InfraRelease of it, db =
+// DBRelease of it — and are not configurable separately.
 type Pair struct {
-	// InfraChart is the ring2 chart (databases, queues, claims).
+	// InfraChart is the ring2 chart (queues, claims, buckets). Empty
+	// installs no infra release.
 	InfraChart string
 
 	// AppChart is the ring3 chart (the application).
 	AppChart string
 
-	// ValuesFiles pass through to BOTH releases as helm --values.
+	// ValuesFiles pass through to the infra and app releases as helm
+	// --values.
 	ValuesFiles []string
 
-	// Set passes through to both releases as helm --set.
+	// Set passes through to the infra and app releases as helm --set.
 	Set []string
 
-	// Version pins the chart version for both releases -- REQUIRED when
-	// the charts are OCI references (helm's "latest" across prerelease
-	// tags is not a resolution to trust), meaningless for local
-	// tarballs, whose name carries the version.
+	// Version pins the chart version for the infra and app releases --
+	// REQUIRED when the charts are OCI references (helm's "latest" across
+	// prerelease tags is not a resolution to trust), meaningless for
+	// local tarballs, whose name carries the version.
 	Version string
 
-	// Labels is the ledger stamp, applied to both releases.
+	// DBChart is the platform database chart. Empty installs no
+	// database release. It takes its OWN values (DBValuesFiles, DBSet,
+	// DBVersion), never the application's: the database chart's values
+	// are a different document.
+	DBChart       string
+	DBValuesFiles []string
+	DBSet         []string
+	DBVersion     string
+
+	// Labels is the ledger stamp, applied to every release.
 	Labels Labels
 }
 
-// InstallPair installs ring2 before ring3 — the application's
-// pre-install hooks (migrations) need the infrastructure standing.
+// InstallPair installs the database release, then ring2, then ring3 —
+// the infrastructure and the application's pre-install hooks
+// (migrations) need the database standing.
 func (c *Cluster) InstallPair(ctx context.Context, tenant Tenant, p Pair) error {
-	installs := []Install{
-		{Release: InfraRelease(tenant.Release), Chart: p.InfraChart, ValuesFiles: p.ValuesFiles, Set: p.Set, Version: p.Version, Labels: p.Labels},
-		{Release: tenant.Release, Chart: p.AppChart, ValuesFiles: p.ValuesFiles, Set: p.Set, Version: p.Version, Labels: p.Labels},
+	var installs []Install
+
+	if p.DBChart != "" {
+		installs = append(installs, Install{
+			Release: DBRelease(tenant.Release), Chart: p.DBChart,
+			ValuesFiles: p.DBValuesFiles, Set: p.DBSet, Version: p.DBVersion, Labels: p.Labels,
+		})
 	}
+
+	if p.InfraChart != "" {
+		installs = append(installs, Install{
+			Release: InfraRelease(tenant.Release), Chart: p.InfraChart,
+			ValuesFiles: p.ValuesFiles, Set: p.Set, Version: p.Version, Labels: p.Labels,
+		})
+	}
+
+	installs = append(installs, Install{Release: tenant.Release, Chart: p.AppChart, ValuesFiles: p.ValuesFiles, Set: p.Set, Version: p.Version, Labels: p.Labels})
 
 	for i := range installs {
 		if err := c.Install(ctx, tenant.Namespace, installs[i]); err != nil {
@@ -332,15 +362,20 @@ func (c *Cluster) InstallPair(ctx context.Context, tenant Tenant, p Pair) error 
 	return nil
 }
 
-// UninstallPair uninstalls in reverse ring order — the application
-// first, so it never outlives the infrastructure it is connected to.
-// Both uninstalls are attempted even when the first fails; the errors
-// come back joined.
+// UninstallPair uninstalls in reverse ring order: the application, then
+// its infrastructure, then the database release. It STOPS at the first
+// failure: an application that did not uninstall may still be
+// connected, so its infrastructure and its database stay until the
+// application is gone. Absent members are not an error
+// (--ignore-not-found).
 func (c *Cluster) UninstallPair(ctx context.Context, tenant Tenant) error {
-	return errors.Join(
-		c.Uninstall(ctx, tenant.Namespace, tenant.Release),
-		c.Uninstall(ctx, tenant.Namespace, InfraRelease(tenant.Release)),
-	)
+	for _, release := range []string{tenant.Release, InfraRelease(tenant.Release), DBRelease(tenant.Release)} {
+		if err := c.Uninstall(ctx, tenant.Namespace, release); err != nil {
+			return fmt.Errorf("uninstall %s (later ring members kept): %w", release, err)
+		}
+	}
+
+	return nil
 }
 
 // ClusterValuesFile writes the opaque per-cluster values from

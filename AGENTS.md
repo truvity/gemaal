@@ -19,8 +19,8 @@ says `gemaal install` is wrong.
 ```
 gemaalctl version
 gemaalctl whoami                     # identity evidence chain + resolved tenant
-gemaalctl install       [--chart …] [--infra-chart …] [--ttl …] [--keep-until …]
-gemaalctl uninstall                  # ring pair: <release>, then <release>-infra
+gemaalctl install       [--chart …] [--infra-chart …] [--db-chart …] [--ttl …] [--keep-until …]
+gemaalctl uninstall                  # ring: <release>, then <release>-infra, then <release>-db
 gemaalctl decommission               # explicit end-of-life, NOW
 gemaalctl plan          --namespace … --release …
 gemaalctl checkout      --namespace … --release … --for …

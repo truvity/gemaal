@@ -78,6 +78,7 @@ data:
   config.yaml: |
     dryRun: true
     allowList:
+      cnpg: false
       s3Buckets: []
       ssmRoots:
       - /test/
@@ -140,6 +141,12 @@ rules:
   - apiGroups: [authentication.k8s.io]
     resources: [tokenreviews]
     verbs: [create]
+  # The CloudNativePG orphan sweep's read set (config.allowList.cnpg):
+  # listing Database and DatabaseRole objects to plan, in shadow mode
+  # too. Patching the reclaim policy and deleting are the sweep role's.
+  - apiGroups: [postgresql.cnpg.io]
+    resources: [databases, databaseroles]
+    verbs: [get, list]
 
 ---
 # Source: gemaal/templates/rbac.yaml
@@ -216,7 +223,7 @@ spec:
         app.kubernetes.io/name: gemaal
         app.kubernetes.io/instance: gemaal
       annotations:
-        checksum/config: a1ce391ed82b2a185ef02690a679ea4dcb17b4f38632804dc32068091ff4b073
+        checksum/config: e28cd6a02f20ade091c49fe4b51224ef0ef5f626fc921befa1d0ef700d7fb4a7
     spec:
       serviceAccountName: gemaal
       securityContext:

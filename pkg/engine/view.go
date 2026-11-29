@@ -54,7 +54,8 @@ type NamespaceProblem struct {
 func (v *View) Complete() bool { return len(v.Unreadable) == 0 }
 
 // View builds the tenant view: tier-labeled namespaces, their releases
-// grouped into ring pairs, and the ledger read off the release Secrets.
+// grouped into rings (app, -infra, -db), and the ledger read off the
+// release Secrets.
 //
 // Failure policy (a safety property, not an ergonomic one): namespace,
 // release and ledger listing failures are all FATAL. Orphanhood and
@@ -160,8 +161,8 @@ func (v *View) Live() map[Tenant]bool {
 	return live
 }
 
-// namespaceTenants lists one namespace's releases, groups the ring
-// pairs, and merges in the ledger labels.
+// namespaceTenants lists one namespace's releases, groups the rings,
+// and merges in the ledger labels.
 func (e *Engine) namespaceTenants(ctx context.Context, ns Namespace) ([]TenantState, error) {
 	releases, err := e.Helm.ListReleases(ctx, ns.Name)
 	if err != nil {
@@ -192,7 +193,7 @@ func (e *Engine) namespaceTenants(ctx context.Context, ns Namespace) ([]TenantSt
 	tenants := make([]TenantState, 0, len(groups))
 
 	for install, members := range groups {
-		// App before infra, deterministically.
+		// App, then infra, then db, deterministically.
 		sort.Slice(members, func(i, j int) bool {
 			if o1, o2 := ringOrder(members[i].Name), ringOrder(members[j].Name); o1 != o2 {
 				return o1 < o2
@@ -249,9 +250,10 @@ func (e *Engine) namespaceTenants(ctx context.Context, ns Namespace) ([]TenantSt
 	return tenants, nil
 }
 
-// mergeLedger reads the ledger off the ring pair's release Secrets. Per
-// label, the app release's stamp wins over the infra release's — one
-// deterministic rule, documented rather than discovered.
+// mergeLedger reads the ledger off the ring's release Secrets. Per label,
+// the app release's stamp wins over the infra release's, and the infra
+// release's over the database release's — one deterministic rule (ring
+// order), documented rather than discovered.
 func (e *Engine) mergeLedger(state *TenantState, secrets map[string]ReleaseSecret) {
 	ttlKey, keepKey, execKey := e.Config.Labels()
 
@@ -301,7 +303,7 @@ func FormatKeepUntil(t time.Time) string {
 }
 
 // StampKeepUntil writes the keep-until label onto every ring member's
-// newest release Secret — either half surviving alone still carries the
+// newest release Secret — any member surviving alone still carries the
 // hold. A tenant with no releases cannot be stamped.
 func (e *Engine) StampKeepUntil(ctx context.Context, tenant Tenant, until time.Time) error {
 	secrets, err := e.Kube.ReleaseSecrets(ctx, tenant.Namespace)

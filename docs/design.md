@@ -96,9 +96,10 @@ every tick re-derives the world from what exists. Nothing survives a
 restart because nothing needs to — there is no state but the cluster
 (and, for the pulumi family, the stack backend).
 
-For a ring pair, the ledger is read off each release's NEWEST release
-Secret and merged per label with the app release's stamp winning over
-the infra release's — one deterministic rule. A ledger label that
+For a ring, the ledger is read off each release's NEWEST release
+Secret and merged per label in ring order: the app release's stamp wins
+over the infra release's, and the infra release's over the database
+release's — one deterministic rule. A ledger label that
 refuses to parse HOLDS the tenant (never "assume it is old") and is
 surfaced as a plan problem until somebody fixes the stamp.
 
@@ -110,7 +111,7 @@ by server-side policy (`hold.default` / `hold.max`). The write itself
 is a **label patch on the newest release Secret of every ring member**
 (`kubectl label --overwrite`) — chosen over a helm-upgrade round-trip
 as the mechanically simplest write: the watcher has neither charts nor
-values, and either ring half surviving alone still carries the hold. A
+values, and any ring member surviving alone still carries the hold. A
 later client-side `helm upgrade --labels` re-stamps the ledger and may
 drop the hold — acceptable, because the upgrade itself is activity and
 resets the TTL clock.
@@ -147,13 +148,43 @@ Consequences, in order of importance:
   tolerate pre-existing data (execution-id filtering), cleanup runs
   behind, and a failed cleanup never blocks testing.
 
-### Teardown ordering: ring pairs
+### Teardown ordering: rings
 
-Installations commonly come as a pair of releases: the application
-(`<rel>`) and its infrastructure dependencies (`<rel>-infra` —
-databases, queues, buckets-as-claims). Teardown is **ring-pair aware**:
-`<rel>` is uninstalled before `<rel>-infra`, so an application never
-outlives the infrastructure it is connected to mid-drain.
+Installations commonly come as a ring of up to three releases: the
+application (`<rel>`), its infrastructure dependencies (`<rel>-infra` —
+queues, buckets-as-claims) and its database release (`<rel>-db` — a
+database and its roles in a cluster the namespace shares, installed
+from the platform's database chart). The suffix is the only source of
+membership and order: a release name cannot be dropped by a later
+`helm upgrade`, a label can. Teardown is **ring aware**: `<rel>` is
+uninstalled first, then `<rel>-infra`, then `<rel>-db`, so an
+application never outlives the infrastructure it is connected to
+mid-drain and nothing still connects when the database goes. A member
+that fails to uninstall **stops** the members after it: an application
+that did not go may still be connected, so its infrastructure and its
+database stay until a later tick, or a person, gets it out.
+
+### The CloudNativePG orphan sweep
+
+`helm uninstall` of a `<rel>-db` release removes its Database and
+DatabaseRole objects with it. What an interrupted or failed teardown
+leaves behind is collected by an orphan sweep (`allowList.cnpg`, off by
+default), with rails of its own:
+
+- only in tier-selected namespaces, like every sweep;
+- only objects whose `meta.helm.sh/release-name` annotation names an
+  **ephemeral** database release: `<component>-ci-<digits>-db` or
+  `<component>-emp-<5 letters>-db`. An object without the annotation,
+  or one a primary or preview lane owns, is reported and never touched,
+  whatever its age — and authorization re-checks the same grammar;
+- only once the owning tenant has no release left and the object is
+  older than the grace period; an object already being deleted is the
+  operator's to finish;
+- the Database goes before its roles (PostgreSQL refuses to drop a role
+  that owns a database), a failed Database keeps its roles, and an
+  object whose reclaim policy is not `delete` is patched to `delete`
+  first, so PostgreSQL drops the database or role too instead of
+  leaving it in the shared cluster.
 
 ## Driver families
 
@@ -166,11 +197,13 @@ ConnectRPC:
 ```
 ListTenants()            → the tenants this driver sees, with ledger state
 Describe(tenant)         → detail for one tenant
-Teardown(tenant)         → dismantle it (ring-pair aware where applicable)
+Teardown(tenant)         → dismantle it (ring aware where applicable)
 ```
 
 - **helm** — in-core: watches release Secrets in tier-labeled
-  namespaces, uninstalls via the Helm SDK.
+  namespaces, uninstalls by running the `helm` binary (the service links
+  neither client-go nor the Helm SDK, so it sees exactly what an
+  operator running the same command sees).
 - **pulumi** — a separate workload with its own (sandbox-scoped)
   credentials: `pulumi destroy` via the automation API replays backend
   state, so no program source is needed. Isolated because its
@@ -272,8 +305,10 @@ standing tenant, which is exactly what the pump exists to drain.
 **Installs stamp the ledger.** The install helpers run
 `helm upgrade --install` client-side (helm ≥ 3.13, for `--labels` on
 the release Secret), stamping `ttl` / `keep-until` / `execution-id`
-under the configured label domain, installing ring pairs in order
-(`<release>-infra` first) and uninstalling in reverse. Per-cluster
+under the configured label domain, installing rings in order
+(`<release>-db` first, then `<release>-infra`, then `<release>`) and
+uninstalling in reverse, stopping at the first failure. The database
+release takes its own values, never the application's. Per-cluster
 values from the committed `gemaal.yaml` ride along as `.Values.gemaal`,
 opaque to the tooling — organization semantics live in the charts.
 

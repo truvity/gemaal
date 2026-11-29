@@ -97,7 +97,7 @@ func TestAuthorizeS3Actions(t *testing.T) {
 func TestAuthorizeUnknownKindRefused(t *testing.T) {
 	eng := newEngine(testConfig(t), &fakeKube{}, &fakeHelm{}, nil, nil)
 
-	plan := &engine.Plan{Delete: []engine.Action{{Item: engine.Item{Kind: "cnpg-database"}}}}
+	plan := &engine.Plan{Delete: []engine.Action{{Item: engine.Item{Kind: "queue-instance"}}}}
 
 	_, err := eng.Apply(context.Background(), plan, true, "rpc")
 	require.ErrorIs(t, err, engine.ErrOutOfReach)

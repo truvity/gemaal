@@ -47,6 +47,11 @@ type Engine struct {
 	// configured).
 	S3 S3Client
 
+	// CNPG lists and removes CloudNativePG Database and DatabaseRole
+	// objects for the orphan sweep (allowList.cnpg). Nil skips it
+	// (recorded as a problem when the sweep is configured).
+	CNPG CNPGClient
+
 	// Now is the clock; time.Now when nil.
 	Now func() time.Time
 

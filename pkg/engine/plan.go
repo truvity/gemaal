@@ -7,12 +7,19 @@ import (
 )
 
 const (
-	// KindHelmRelease is one Helm release (one half of a ring pair).
+	// KindHelmRelease is one Helm release (one member of a ring).
 	KindHelmRelease Kind = "helm-release"
 	// KindS3Prefix is a tenant's "<ns>/<rel>/" prefix in a test bucket.
 	KindS3Prefix Kind = "s3-prefix"
 	// KindSSMPrefix is a tenant's "/test/<ns>/<rel>/" parameter subtree.
 	KindSSMPrefix Kind = "ssm-prefix"
+	// KindCNPGDatabase is a CloudNativePG Database object an ephemeral
+	// database release left behind (postgresql.cnpg.io databases).
+	KindCNPGDatabase Kind = "cnpg-database"
+	// KindCNPGDatabaseRole is a CloudNativePG DatabaseRole object an
+	// ephemeral database release left behind (postgresql.cnpg.io
+	// databaseroles).
+	KindCNPGDatabaseRole Kind = "cnpg-database-role"
 
 	// RuleTTLExpired — the tenant's TTL (from last activity) has passed
 	// and no keep-until holds it.
@@ -51,13 +58,29 @@ const (
 	// does not decompose into (namespace, release). Never deleted: the
 	// engine only collects things it can attribute to a tenant.
 	KeepUnknownTenantShape KeepReason = "unknown-tenant-shape"
+	// KeepNotEphemeral — a CloudNativePG object that no ephemeral
+	// database release owns: no helm release annotation, or a release
+	// name outside the ephemeral grammar (a primary or preview lane's).
+	// Never deleted, whatever its age.
+	KeepNotEphemeral KeepReason = "not-ephemeral"
+	// KeepDeleting — the object already carries a deletion timestamp:
+	// its finalizer is the operator's to finish, not the sweep's.
+	KeepDeleting KeepReason = "deleting"
 
 	// infraSuffix is the ring2 release suffix. Components on this model
-	// install as a PAIR of Helm releases: "<rel>-infra" (ring2:
-	// databases, queues, claims) and "<rel>" (ring3: the application).
-	// Both belong to one tenant; ring3 is uninstalled before ring2 or
-	// the ring2 finalizers block on pods that are still running.
+	// install as a RING of Helm releases: "<rel>-db" (the platform
+	// database release: a database and its roles in a cluster the
+	// namespace shares), "<rel>-infra" (ring2: queues, claims, buckets)
+	// and "<rel>" (ring3: the application). All belong to one tenant;
+	// ring3 is uninstalled before ring2, and ring2 before the database
+	// release, or each one's finalizers block on what is still running
+	// above it.
 	infraSuffix = "-infra"
+
+	// dbSuffix is the platform database release suffix: the last ring
+	// member to go, after the application and its infrastructure have
+	// stopped connecting to the database.
+	dbSuffix = "-db"
 )
 
 type (
@@ -99,10 +122,11 @@ type (
 		// Tier is the namespace's tier label value.
 		Tier string `json:"tier" yaml:"tier"`
 
-		// Releases are the ring members, app before infra.
+		// Releases are the ring members in ring order: app, infra, db.
 		Releases []Release `json:"releases" yaml:"releases"`
 
-		// Ledger is the merged label state (app release wins over infra).
+		// Ledger is the merged label state (app wins over infra, infra
+		// over db).
 		Ledger Ledger `json:"ledger" yaml:"ledger"`
 
 		// LedgerProblems records unparseable tenant state: ledger labels
@@ -111,7 +135,7 @@ type (
 		LedgerProblems []string `json:"ledger_problems,omitempty" yaml:"ledgerProblems,omitempty"`
 
 		// LastActivity is the newest last-deployed time across the ring:
-		// an upgrade of either half is activity on the tenant.
+		// an upgrade of any member is activity on the tenant.
 		LastActivity time.Time `json:"last_activity" yaml:"lastActivity"`
 
 		// TTL is the effective time-to-live: the ledger's when present,
@@ -151,12 +175,20 @@ type (
 		// Names carries the underlying object names when they are few
 		// enough to be worth naming (SSM parameters).
 		Names []string `json:"names,omitempty" yaml:"names,omitempty"`
+
+		// ReclaimPolicy is a CloudNativePG object's reclaim policy as
+		// observed at plan time. Anything but "delete" is patched to
+		// "delete" before the object goes, so PostgreSQL drops the
+		// database or role too.
+		ReclaimPolicy string `json:"reclaim_policy,omitempty" yaml:"reclaimPolicy,omitempty"`
 	}
 
 	// Action is a deletion the plan proposes, with the rule that
 	// produced it. Order sequences deletions that must not race: ring3
-	// (order 0) goes before ring2 (order 1) so app pods drain before the
-	// infra finalizers run.
+	// (order 0) goes before ring2 (order 1), and ring2 before the
+	// database release (order 2), so app pods drain before the infra
+	// finalizers run and nothing connects when the database goes. A
+	// failed member stops the tenant's later orders (Apply).
 	Action struct {
 		Item   Item   `json:"item"   yaml:"item"`
 		Rule   Rule   `json:"rule"   yaml:"rule"`
@@ -227,21 +259,31 @@ func (s TenantState) Expired(at time.Time) bool {
 // Empty reports whether the plan would delete nothing.
 func (p *Plan) Empty() bool { return len(p.Delete) == 0 }
 
-// installOf strips the ring2 suffix: releases "<rel>" and "<rel>-infra"
-// are two halves of one tenant install.
+// installOf strips a ring member's suffix: releases "<rel>",
+// "<rel>-infra" and "<rel>-db" are the members of one tenant install.
+// The suffix is the only source of membership and order — a label could
+// be dropped by a later `helm upgrade`, a release name cannot.
 func installOf(release string) string {
-	return strings.TrimSuffix(release, infraSuffix)
-}
-
-// ringOrder sequences a ring pair's uninstall: ring3 ("<rel>") first so
-// app pods drain, then ring2 ("<rel>-infra") whose finalizers would
-// otherwise block on live workloads.
-func ringOrder(release string) int {
-	if strings.HasSuffix(release, infraSuffix) {
-		return 1
+	if rel, ok := strings.CutSuffix(release, infraSuffix); ok {
+		return rel
 	}
 
-	return 0
+	return strings.TrimSuffix(release, dbSuffix)
+}
+
+// ringOrder sequences a ring's uninstall: ring3 ("<rel>") first so app
+// pods drain, then ring2 ("<rel>-infra") whose finalizers would
+// otherwise block on live workloads, then the database release
+// ("<rel>-db"), once nothing above it still connects.
+func ringOrder(release string) int {
+	switch {
+	case strings.HasSuffix(release, infraSuffix):
+		return 1
+	case strings.HasSuffix(release, dbSuffix):
+		return 2
+	default:
+		return 0
+	}
 }
 
 // sortActions orders deletions deterministically: by Order first (ring3
