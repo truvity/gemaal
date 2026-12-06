@@ -34,7 +34,7 @@ permissions:
 jobs:
   tag:
     if: vars.AUTO_RELEASE == 'true' && vars.ACCESS_ROSTER_ISSUER != ''
-    uses: truvity/ci-workflows/.github/workflows/auto-release.yaml@402db6d985a3eb036d03e28ca669f70cbf2af259 # v7.3.0
+    uses: truvity/ci-workflows/.github/workflows/auto-release.yaml@0120ed21cfb2f6dadbdb30df972a72d6a78ec578 # v7.3.1
     with:
       token-source: access-roster
       access-roster-issuer: ${{ vars.ACCESS_ROSTER_ISSUER }}
