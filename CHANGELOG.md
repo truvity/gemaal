@@ -3,6 +3,10 @@
 One heading per release; full detail lives in the [release
 notes](https://github.com/truvity/gemaal/releases) and the git history.
 
+## v0.27.1
+
+- Dependency updates.
+
 ## v0.27.0
 
 - **Feature: the database release joins the ring.** `<release>-db` (a
