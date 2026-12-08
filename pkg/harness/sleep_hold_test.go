@@ -200,6 +200,8 @@ func TestSleepContinuesWithWorkloadsWhenCNPGDiscoveryFails(t *testing.T) {
 	assert.EqualValues(t, 0, f.replicas("statefulset/wallet-emp-jdoe-infra-queue"))
 	assert.NotContains(t, f.objs["cluster/wallet-emp-jdoe-infra-pg"].annotations, "cnpg.io/hibernation")
 
+	// Wake is the other way round: a database that cannot be discovered
+	// refuses the wake BEFORE anything is changed.
 	g := laneKube()
 	g.cnpgErr = f.cnpgErr
 	c := newSleepCluster(g)
@@ -207,9 +209,112 @@ func TestSleepContinuesWithWorkloadsWhenCNPGDiscoveryFails(t *testing.T) {
 	_, err = c.SleepLane(context.Background(), "ns-test", testLane)
 	require.Error(t, err)
 
+	before := len(g.writes)
+	holdBefore := g.newest("wallet-emp-jdoe").labels[keepKey]
+
 	_, err = c.WakeLane(context.Background(), "ns-test", testLane)
 	require.ErrorContains(t, err, "discover postgresql.cnpg.io")
-	assert.EqualValues(t, 2, g.replicas("deployment/wallet-api"), "wake still wakes the workloads")
+	require.ErrorContains(t, err, "nothing was changed")
+	assert.EqualValues(t, 0, g.replicas("deployment/wallet-api"), "no workload is scaled up")
+	assert.Len(t, g.writes, before, "no write of any kind")
+	assert.Equal(t, holdBefore, g.newest("wallet-emp-jdoe").labels[keepKey], "the hold is untouched")
+}
+
+func TestWakeRefusesWhenTheCNPGListFails(t *testing.T) {
+	f := laneKube()
+	c := newSleepCluster(f)
+
+	_, err := c.SleepLane(context.Background(), "ns-test", testLane)
+	require.NoError(t, err)
+
+	f.listErr = errors.New("kubectl get clusters.postgresql.cnpg.io: exit status 1: Error from server (Forbidden): forbidden")
+	before := len(f.writes)
+
+	_, err = c.WakeLane(context.Background(), "ns-test", testLane)
+	require.ErrorContains(t, err, "list CNPG clusters")
+	assert.EqualValues(t, 0, f.replicas("deployment/wallet-api"))
+	assert.Len(t, f.writes, before)
+}
+
+func TestWakeStillWorksWhenTheCNPGAPIIsAbsent(t *testing.T) {
+	f := laneKube()
+	f.noCNPG = true
+	c := newSleepCluster(f)
+
+	_, err := c.SleepLane(context.Background(), "ns-test", testLane)
+	require.NoError(t, err)
+
+	_, err = c.WakeLane(context.Background(), "ns-test", testLane)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, f.replicas("deployment/wallet-api"), "no CNPG, no databases, workloads wake")
+	assert.Equal(t, stamp(14*time.Hour), f.newest("wallet-emp-jdoe").labels[keepKey])
+}
+
+func TestWakeGivesBackAPersonsHoldThatSleepExtended(t *testing.T) {
+	f := laneKube()
+	f.newest("wallet-emp-jdoe").labels[keepKey] = stamp(3 * 24 * time.Hour) // a person's checkout
+	c := newSleepCluster(f)
+
+	_, err := c.SleepLane(context.Background(), "ns-test", testLane)
+	require.NoError(t, err)
+
+	sec := f.newest("wallet-emp-jdoe")
+	require.Equal(t, stamp(7*24*time.Hour), sec.labels[keepKey], "sleep extended it")
+	require.Equal(t, stamp(3*24*time.Hour), sec.labels[prevKey])
+
+	_, err = c.WakeLane(context.Background(), "ns-test", testLane)
+	require.NoError(t, err)
+
+	assert.Equal(t, stamp(3*24*time.Hour), sec.labels[keepKey], "the person's 3d, not now+14h")
+	assert.NotContains(t, sec.labels, markKey)
+	assert.NotContains(t, sec.labels, prevKey)
+
+	// The other releases had no hold of a person's: the short wake hold.
+	assert.Equal(t, stamp(14*time.Hour), f.newest("wallet-emp-jdoe-infra").labels[keepKey])
+
+	// Idempotent.
+	writes := len(f.writes)
+	_, err = c.WakeLane(context.Background(), "ns-test", testLane)
+	require.NoError(t, err)
+	assert.Len(t, f.writes, writes)
+}
+
+func TestWakeKeepsTheWakeHoldWhenThePersonsHoldIsShorter(t *testing.T) {
+	f := laneKube()
+	f.newest("wallet-emp-jdoe").labels[keepKey] = stamp(2 * time.Hour)
+	c := newSleepCluster(f)
+
+	_, err := c.SleepLane(context.Background(), "ns-test", testLane)
+	require.NoError(t, err)
+
+	_, err = c.WakeLane(context.Background(), "ns-test", testLane)
+	require.NoError(t, err)
+	assert.Equal(t, stamp(14*time.Hour), f.newest("wallet-emp-jdoe").labels[keepKey], "the later of the two")
+}
+
+func TestSleepRefusesWhenThereIsNoHoldToWrite(t *testing.T) {
+	f := laneKube()
+	f.secrets = map[string]*fakeSecret{} // the lane's release Secrets are gone
+
+	_, err := newSleepCluster(f).SleepLane(context.Background(), "ns-test", testLane)
+	require.ErrorContains(t, err, "nothing was stopped")
+	require.ErrorContains(t, err, "release Secret")
+
+	assert.EqualValues(t, 2, f.replicas("deployment/wallet-api"))
+	assert.Empty(t, f.writes, "nothing changed")
+
+	// A lane with nothing running has nothing to protect.
+	g := laneKube()
+	g.secrets = map[string]*fakeSecret{}
+
+	for _, o := range g.objs {
+		if o.replicas != nil {
+			*o.replicas = 0
+		}
+	}
+
+	_, err = newSleepCluster(g).SleepLane(context.Background(), "ns-test", testLane)
+	require.NoError(t, err)
 }
 
 func TestCNPGIsProbedWithARawGetNotApiResources(t *testing.T) {

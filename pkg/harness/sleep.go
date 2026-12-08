@@ -33,7 +33,8 @@ import (
 //     <labelDomain>/keep-until = now + SleepHold (7 days by default) on
 //     the newest Secret of every release of the lane — never shortening a
 //     hold a person set, marked with <labelDomain>/sleep-hold=true when it
-//     is ours. Without that hold a slept lane is deleted at the next TTL
+//     is ours. A lane with workloads to stop but no release Secret to carry
+//     the hold is not slept at all. Without that hold a slept lane is deleted at the next TTL
 //     tick, data included. Until the engine learns to sleep idle lanes
 //     instead of deleting them (a platform follow-up), the hold is the ONLY reason a
 //     slept lane's data survives. If the hold cannot be written, nothing
@@ -61,7 +62,10 @@ import (
 //   - Wake also replaces the sleep hold with a short WakeHold (14 hours by
 //     default): the engine's clock is the release's last helm activity,
 //     which a wake is not, so removing the hold outright would hand a
-//     freshly woken lane to the next TTL tick. An install ends it
+//     freshly woken lane to the next TTL tick. A person's hold that sleep
+//     extended goes back to its saved value when that outlasts the WakeHold.
+//     A database that cannot be discovered or listed (other than "CNPG is
+//     not installed") refuses the wake before anything is changed. An install ends it
 //     explicitly (holdEndLabels): Helm carries Secret labels forward.
 //   - Both are idempotent: running either twice changes nothing the
 //     second time.
@@ -152,11 +156,20 @@ func (c *Cluster) laneOp(ctx context.Context, namespace, lane string, sleep bool
 		return report, err
 	}
 
-	// A database that cannot be listed is not a reason to leave the
-	// workloads alone: keep the error, carry on without databases.
 	clusters, clusterErr := c.laneClusters(ctx, namespace, lane)
 
+	// WAKE needs the databases: carrying on without them would scale
+	// workloads up against a Cluster that is still hibernated. So a
+	// database that cannot be discovered or listed (other than "CNPG is
+	// not there") refuses the wake before anything is changed.
+	if clusterErr != nil && !sleep && !isNotFound(clusterErr) {
+		return report, fmt.Errorf("wake lane %s refused, nothing was changed: %w", lane, clusterErr)
+	}
+
 	var errs []error
+
+	// SLEEP is not a reason to leave the workloads running: keep the
+	// error, carry on without databases.
 
 	if clusterErr != nil {
 		errs = append(errs, clusterErr)
@@ -174,7 +187,12 @@ func (c *Cluster) sleep(
 ) []error {
 	// The hold goes on BEFORE anything stops: a slept lane the engine may
 	// delete is worse than one left running.
-	if err := c.holdLane(ctx, namespace, lane, report); err != nil {
+	err := c.holdLane(ctx, namespace, lane, report)
+	if errors.Is(err, errNoReleaseSecrets) && !hasRunning(workloads) {
+		err = nil // nothing to stop, so nothing to hold it for
+	}
+
+	if err != nil {
 		return []error{fmt.Errorf("hold lane %s before sleeping it (nothing was stopped): %w", lane, err)}
 	}
 
@@ -198,6 +216,17 @@ func (c *Cluster) sleep(
 	}
 
 	return errs
+}
+
+// hasRunning reports whether any workload would be scaled down by a sleep.
+func hasRunning(workloads []workload) bool {
+	for i := range workloads {
+		if workloads[i].Replicas > 0 {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (c *Cluster) wake(

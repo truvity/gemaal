@@ -255,12 +255,23 @@ func (c *Cluster) writeLabels(ctx context.Context, namespace, secret string, set
 	return c.runner().Run(ctx, c.kubectlArgs(args...)...)
 }
 
+// errNoReleaseSecrets says a lane has no release Secret to carry a hold:
+// the engine would see no age to hold, so a sleep that stops workloads
+// there has nothing protecting them.
+var errNoReleaseSecrets = errors.New("no helm release Secret of the lane to carry a keep-until hold")
+
 // holdLane stamps keep-until = now + SleepHold on the newest Secret of every
-// release of the lane. It never shortens a person's hold.
+// release of the lane. It never shortens a person's hold. A lane with no
+// release Secret at all gets errNoReleaseSecrets: no hold was written or
+// found.
 func (c *Cluster) holdLane(ctx context.Context, namespace, lane string, report *LaneReport) error {
 	secrets, err := c.laneSecrets(ctx, namespace, lane)
 	if err != nil {
 		return err
+	}
+
+	if len(secrets) == 0 {
+		return errNoReleaseSecrets
 	}
 
 	return c.writeHolds(ctx, namespace, secrets, c.now().Add(c.sleepHold()), c.sleepHold()/2, report)
@@ -334,10 +345,27 @@ func (c *Cluster) writeHolds(
 	return errors.Join(errs...)
 }
 
+// extendedHold is the person's keep-until that a hold of ours extended: the
+// saved sleep-hold-prev of a Secret whose hold is ours, while still in the
+// future.
+func (c *Cluster) extendedHold(labels map[string]string) (time.Time, bool) {
+	if c.holdOf(labels) != holdOurs {
+		return time.Time{}, false
+	}
+
+	prev, err := time.Parse(KeepUntilLayout, labels[c.prevHoldKey()])
+	if err != nil || !prev.After(c.now()) {
+		return time.Time{}, false
+	}
+
+	return prev, true
+}
+
 // releaseHold is wake's end of the hold, for a lane that WAS asleep: sleep's
 // hold becomes the short WakeHold grace (the engine's clock is helm
 // activity, which a wake is not), written by the same rule as sleep's —
-// never shortening a person's hold. With a zero wake hold ours is removed
+// never shortening a person's hold: a person's hold that sleep extended
+// goes back to its saved value when that outlasts the WakeHold. With a zero wake hold ours is removed
 // (a stale marker alone is dropped) and a person's is left alone.
 func (c *Cluster) releaseHold(ctx context.Context, namespace, lane string, report *LaneReport) error {
 	secrets, err := c.laneSecrets(ctx, namespace, lane)
@@ -345,13 +373,38 @@ func (c *Cluster) releaseHold(ctx context.Context, namespace, lane string, repor
 		return err
 	}
 
+	var errs []error
+
 	if hold := c.wakeHold(); hold > 0 {
+		until := c.now().Add(hold)
+		rest := make([]releaseSecret, 0, len(secrets))
+
+		for _, s := range secrets {
+			prev, ok := c.extendedHold(s.labels)
+			if !ok || prev.Before(until) {
+				rest = append(rest, s)
+
+				continue
+			}
+
+			// Sleep extended a person's hold that outlasts the wake hold:
+			// give it back whole, as ending the hold would.
+			ref := "secret/" + s.name
+			set := map[string]string{c.keepUntilKey(): prev.UTC().Format(KeepUntilLayout)}
+
+			if err := c.writeLabels(ctx, namespace, s.name, set, c.sleepHoldKey(), c.prevHoldKey()); err != nil {
+				errs = append(errs, fmt.Errorf("label %s/%s: %w", namespace, ref, err))
+
+				continue
+			}
+
+			report.changed(ref)
+		}
+
 		// fresh = 0: ours is replaced whole, even when sleep's hold has
 		// plenty left.
-		return c.writeHolds(ctx, namespace, secrets, c.now().Add(hold), 0, report)
+		return errors.Join(append(errs, c.writeHolds(ctx, namespace, rest, until, 0, report))...)
 	}
-
-	var errs []error
 
 	for _, s := range secrets {
 		ref := "secret/" + s.name
