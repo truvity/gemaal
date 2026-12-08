@@ -2,11 +2,12 @@ package harness
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -27,6 +28,11 @@ import (
 // sweep when Cluster.SleepHold is unset.
 const DefaultSleepHold = 7 * 24 * time.Hour
 
+// MaxHold caps both holds, as the engine's own Hold.Max caps a checkout
+// (pkg/config DefaultHoldMax): a hold longer than that is a decision for
+// a person, not for a sleep.
+const MaxHold = 7 * 24 * time.Hour
+
 // DefaultWakeHold is how long a wake keeps holding the lane when
 // Cluster.WakeHold is unset: the engine's age is the last HELM activity,
 // which a wake is not, so a woken lane idle past the TTL would otherwise
@@ -34,12 +40,18 @@ const DefaultSleepHold = 7 * 24 * time.Hour
 const DefaultWakeHold = 14 * time.Hour
 
 // LabelSleepHold marks (under the label domain) a keep-until that sleep
-// wrote, so wake replaces only its own hold — never one a person set.
+// wrote ("true") or that a wake left as its grace ("wake"), so wake
+// replaces only sleep's own hold and an install ends only holds of ours —
+// never one a person set. Helm 4 carries release Secret labels into the
+// next revision, so an upgrade does not drop either label by itself.
 const LabelSleepHold = "sleep-hold"
+
+// markWake is the marker value of a wake's grace hold.
+const markWake = "wake"
 
 func (c *Cluster) sleepHold() time.Duration {
 	if c.SleepHold > 0 {
-		return c.SleepHold
+		return min(c.SleepHold, MaxHold)
 	}
 
 	return DefaultSleepHold
@@ -54,7 +66,7 @@ func (c *Cluster) wakeHold() time.Duration {
 	case c.WakeHold == 0:
 		return DefaultWakeHold
 	default:
-		return c.WakeHold
+		return min(c.WakeHold, MaxHold)
 	}
 }
 
@@ -75,40 +87,51 @@ type releaseSecret struct {
 }
 
 // laneSecrets lists the newest release Secret of every release of the
-// lane — the objects the engine reads the ledger from.
+// lane — the objects the engine reads the ledger from. It reads metadata
+// only: the table output (--show-labels) is printed from the server's
+// metadata rows, so the release payload (a Secret's data) is never
+// fetched. The releases of a lane are not enumerable by name here (the
+// component part is unknown), so the namespace's helm Secrets are listed
+// and filtered by ReleaseInLane.
 func (c *Cluster) laneSecrets(ctx context.Context, namespace, lane string) ([]releaseSecret, error) {
+	return c.releaseSecrets(ctx, namespace, "owner=helm", func(release string) bool { return ReleaseInLane(release, lane) })
+}
+
+// releaseSecrets returns the newest Secret per release among those the
+// selector picks and keep accepts. Metadata only, see laneSecrets.
+func (c *Cluster) releaseSecrets(ctx context.Context, namespace, selector string, keep func(release string) bool) ([]releaseSecret, error) {
 	out, err := c.runner().Output(ctx,
-		c.kubectlArgs("get", "secrets", "-n", namespace, "-l", "owner=helm", "-o", "json")...)
+		c.kubectlArgs("get", "secrets", "-n", namespace, "-l", selector, "--show-labels", "--no-headers")...)
 	if err != nil {
 		return nil, fmt.Errorf("list release secrets in %s: %w", namespace, err)
 	}
 
-	var list struct {
-		Items []struct {
-			Metadata struct {
-				Name   string            `json:"name"`
-				Labels map[string]string `json:"labels"`
-			} `json:"metadata"`
-		} `json:"items"`
-	}
-
-	if err := json.Unmarshal([]byte(out), &list); err != nil {
-		return nil, fmt.Errorf("parse release secret list: %w", err)
-	}
-
 	newest := map[string]releaseSecret{}
 
-	for i := range list.Items {
-		m := &list.Items[i].Metadata
-
-		release := m.Labels["name"]
-		if !ReleaseInLane(release, lane) {
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
 			continue
 		}
 
-		version, _ := strconv.Atoi(m.Labels["version"])
+		// NAME TYPE DATA AGE LABELS: the labels are the last column, a
+		// comma-joined list that never contains a space.
+		labels := map[string]string{}
+
+		for _, kv := range strings.Split(fields[len(fields)-1], ",") {
+			if k, v, ok := strings.Cut(kv, "="); ok {
+				labels[k] = v
+			}
+		}
+
+		release := labels["name"]
+		if release == "" || !keep(release) {
+			continue
+		}
+
+		version, _ := strconv.Atoi(labels["version"])
 		if cur, seen := newest[release]; !seen || version > cur.version {
-			newest[release] = releaseSecret{name: m.Name, release: release, version: version, labels: m.Labels}
+			newest[release] = releaseSecret{name: fields[0], release: release, version: version, labels: labels}
 		}
 	}
 
@@ -120,6 +143,34 @@ func (c *Cluster) laneSecrets(ctx context.Context, namespace, lane string) ([]re
 	sort.Slice(secrets, func(i, j int) bool { return secrets[i].release < secrets[j].release })
 
 	return secrets, nil
+}
+
+// holdEndLabels is what a lane install adds to its --labels so the new
+// revision does not inherit a hold of ours: Helm 4 merges the previous
+// revision's labels into the next (mergeCustomLabels), and a value of
+// "null" deletes one. It reads the release's own newest Secret by name,
+// metadata only. A hold a person set (no marker) is left alone; a missing
+// Secret, or a failed read, is a warning and never fails the install.
+func (c *Cluster) holdEndLabels(ctx context.Context, namespace, release string) []string {
+	secrets, err := c.releaseSecrets(ctx, namespace, "owner=helm,name in ("+release+")",
+		func(r string) bool { return r == release })
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "harness: WARNING: cannot read the release Secret of %s to end its sleep hold (%v); installing anyway\n", release, err)
+
+		return nil
+	}
+
+	if len(secrets) == 0 {
+		fmt.Fprintf(os.Stderr, "harness: no release Secret for %s yet (a first install has none), so no sleep hold to end; installing\n", release)
+
+		return nil
+	}
+
+	if secrets[0].labels[c.sleepHoldKey()] == "" {
+		return nil
+	}
+
+	return []string{c.keepUntilKey() + "=null", c.sleepHoldKey() + "=null"}
 }
 
 func (c *Cluster) keepUntilKey() string { return c.labelDomain() + "/keep-until" }
@@ -204,7 +255,7 @@ func (c *Cluster) releaseHold(ctx context.Context, namespace, lane string, repor
 	for _, s := range secrets {
 		ref := "secret/" + s.name
 
-		if s.labels[c.sleepHoldKey()] != "true" {
+		if s.labels[c.sleepHoldKey()] != "true" { // sleep's own hold only: a wake's grace or a person's stays
 			report.unchanged(ref)
 
 			continue
@@ -213,7 +264,7 @@ func (c *Cluster) releaseHold(ctx context.Context, namespace, lane string, repor
 		var err error
 		if hold := c.wakeHold(); hold > 0 {
 			err = c.writeLabels(ctx, namespace, s.name,
-				map[string]string{c.keepUntilKey(): c.now().Add(hold).UTC().Format(KeepUntilLayout)}, c.sleepHoldKey())
+				map[string]string{c.keepUntilKey(): c.now().Add(hold).UTC().Format(KeepUntilLayout), c.sleepHoldKey(): markWake})
 		} else {
 			err = c.writeLabels(ctx, namespace, s.name, nil, c.keepUntilKey(), c.sleepHoldKey())
 		}

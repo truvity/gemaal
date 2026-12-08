@@ -568,6 +568,10 @@ func laneCommand(
 				return fmt.Errorf("--hold %s: must not be negative", hold)
 			}
 
+			if hold > harness.MaxHold {
+				return fmt.Errorf("--hold %s: longer than the %s a lane hold may last (the engine's own checkout cap)", hold, harness.MaxHold)
+			}
+
 			setHold(cluster, hold)
 
 			report, err := op(cluster, ctx, namespace, lane)

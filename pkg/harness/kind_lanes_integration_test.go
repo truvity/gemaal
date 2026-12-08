@@ -126,6 +126,19 @@ func (f *laneFixture) annotation(key string) string {
 	return strings.TrimSpace(out)
 }
 
+// holdLabels is the keep-until and sleep-hold labels of the NEWEST helm
+// release Secret of the fixture's release: what the engine would read.
+func (f *laneFixture) holdLabels() (keepUntil, marker string) {
+	f.t.Helper()
+
+	secrets, err := f.cluster.releaseSecrets(f.ctx, f.namespace, "owner=helm,name in ("+f.release+")",
+		func(r string) bool { return r == f.release })
+	require.NoError(f.t, err)
+	require.Len(f.t, secrets, 1)
+
+	return secrets[0].labels[f.cluster.keepUntilKey()], secrets[0].labels[f.cluster.sleepHoldKey()]
+}
+
 // install runs Cluster.Install as a lane install of the given replicas.
 func (f *laneFixture) install(c *Cluster, lane string, replicas int) {
 	f.t.Helper()
@@ -153,11 +166,23 @@ func TestSleepThenUpgradeRestoresReplicasAgainstRealKind(t *testing.T) {
 	require.Equal(t, "0", f.replicas(), "sleep scales the lane to zero")
 	require.Equal(t, "2", f.annotation("gemaal.io/replicas-before-sleep"))
 
+	keep, marker := f.holdLabels()
+	require.NotEmpty(t, keep, "sleep holds the lane against the TTL sweep")
+	require.Equal(t, "true", marker)
+
 	// The lane install of a NEW version: wakes, then upgrades with the
 	// flag where helm has one, and ends at the chart's replicas.
 	f.install(c, f.lane, 3)
 	require.Equal(t, "3", f.replicas(), "an install into a slept lane restores replicas")
 	require.Empty(t, f.annotation("gemaal.io/replicas-before-sleep"), "the record is dropped")
+
+	// The install ended the hold: the new revision carries neither label
+	// (Helm carries labels forward, so this is the explicit "null"), and
+	// above all no literal "null" value, which the engine would read as an
+	// unparsable hold and keep the lane forever.
+	keep, marker = f.holdLabels()
+	require.Empty(t, keep, "an install ends the sleep hold")
+	require.Empty(t, marker)
 
 	// The force flag ALONE (no wake, no lane): a plain upgrade of a slept
 	// release must end at the chart's replicas too — a server-side apply

@@ -198,8 +198,14 @@ refuse to sleep.
   clock is the last *helm* activity, which a wake is not, so removing the
   hold outright would hand a freshly woken lane to the next TTL tick. A
   hold a person set is left alone, and a wake of a lane that is not asleep
-  writes no hold. A helm install or upgrade writes a new release revision
-  whose Secret carries no keep-until, so it ends the hold by itself. The
+  writes no hold. A lane install ends a hold of ours explicitly: Helm 4 merges the
+  previous revision's Secret labels into the next one, so the upgrade is
+  given `--labels gemaal.io/keep-until=null,gemaal.io/sleep-hold=null`
+  (`null` deletes a label) when the release's newest Secret carries the
+  `sleep-hold` marker; a hold a person set is left alone, and a missing
+  Secret is a note, never a failure. Both holds are capped at 7 days, the
+  engine's own hold maximum. Release Secrets are read as metadata only
+  (a server-side table, never the release payload). The
   engine reads the label per release with app over infra over db, and
   treats a value that does not parse as a hold. Both verbs are idempotent, act only on
   employee lanes, and need lane mode.

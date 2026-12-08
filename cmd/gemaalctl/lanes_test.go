@@ -45,7 +45,7 @@ const runningLaneJSON = `{"kind":"List","items":[
 // have no opinion on: no CNPG Clusters, no release Secrets.
 func quietCluster(s *cliStubRunner) {
 	s.on("kubectl get clusters.postgresql.cnpg.io", `{"items":[]}`)
-	s.on("kubectl get secrets", `{"items":[]}`)
+	s.on("kubectl get secrets", "")
 }
 
 func TestWhoamiShowsTheLane(t *testing.T) {
@@ -227,8 +227,7 @@ func TestSleepAndWakeHoldFlags(t *testing.T) {
 	s := stubTheRunner(t)
 	s.on("kubectl get deployments,statefulsets", `{"items":[]}`)
 	s.on("kubectl get clusters.postgresql.cnpg.io", `{"items":[]}`)
-	s.on("kubectl get secrets", `{"items":[{"metadata":{"name":"sh.helm.release.v1.myapp-emp-jdoe.v1",`+
-		`"labels":{"name":"myapp-emp-jdoe","version":"1","owner":"helm"}}}]}`)
+	s.on("kubectl get secrets", "sh.helm.release.v1.myapp-emp-jdoe.v1 helm.sh/release.v1 1 5m name=myapp-emp-jdoe,owner=helm,version=1\n")
 
 	_, err := runCLI(t, "sleep", "--config", writeLanesYAML(t, ""), "--hold", "48h")
 	require.NoError(t, err)
@@ -239,6 +238,9 @@ func TestSleepAndWakeHoldFlags(t *testing.T) {
 
 	_, err = runCLI(t, "sleep", "--config", writeLanesYAML(t, ""), "--hold=-1h")
 	require.ErrorContains(t, err, "must not be negative")
+
+	_, err = runCLI(t, "sleep", "--config", writeLanesYAML(t, ""), "--hold=200h")
+	require.ErrorContains(t, err, "longer than")
 }
 
 func TestLaneInstallWakesFirstAndForcesConflictsOnHelm4(t *testing.T) {

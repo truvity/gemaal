@@ -299,6 +299,12 @@ func (c *Cluster) Install(ctx context.Context, namespace string, in Install) err
 		argv = append(argv, "--server-side=true", "--force-conflicts")
 	}
 
+	// An employee lane's hold of ours ends with the install: it refreshes the
+	// release's age, and Helm 4 would otherwise carry the labels forward.
+	if in.Lane != "" && TierForLane(in.Lane) == TierEmployee && in.Labels.KeepUntil.IsZero() {
+		labels = append(labels, c.holdEndLabels(ctx, namespace, in.Release)...)
+	}
+
 	if len(labels) > 0 {
 		argv = append(argv, "--labels", strings.Join(labels, ","))
 	}
