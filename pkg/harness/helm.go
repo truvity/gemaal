@@ -299,12 +299,6 @@ func (c *Cluster) Install(ctx context.Context, namespace string, in Install) err
 		argv = append(argv, "--server-side=true", "--force-conflicts")
 	}
 
-	// An employee lane's hold of ours ends with the install: it refreshes the
-	// release's age, and Helm 4 would otherwise carry the labels forward.
-	if in.Lane != "" && TierForLane(in.Lane) == TierEmployee && in.Labels.KeepUntil.IsZero() {
-		labels = append(labels, c.holdEndLabels(ctx, namespace, in.Release)...)
-	}
-
 	if len(labels) > 0 {
 		argv = append(argv, "--labels", strings.Join(labels, ","))
 	}
@@ -317,7 +311,17 @@ func (c *Cluster) Install(ctx context.Context, namespace string, in Install) err
 		argv = append(argv, "--set", s)
 	}
 
-	return c.runner().Run(ctx, argv...)
+	if err := c.runner().Run(ctx, argv...); err != nil {
+		return err
+	}
+
+	// An employee lane's hold of ours ends with the install: it refreshes the
+	// release's age, and Helm carries Secret labels into the next revision.
+	if in.Lane != "" && TierForLane(in.Lane) == TierEmployee && in.Labels.KeepUntil.IsZero() {
+		c.endHold(ctx, namespace, in.Release)
+	}
+
+	return nil
 }
 
 // Uninstall removes one release, waiting for its resources to go. A

@@ -145,32 +145,38 @@ func (c *Cluster) releaseSecrets(ctx context.Context, namespace, selector string
 	return secrets, nil
 }
 
-// holdEndLabels is what a lane install adds to its --labels so the new
-// revision does not inherit a hold of ours: Helm 4 merges the previous
-// revision's labels into the next (mergeCustomLabels), and a value of
-// "null" deletes one. It reads the release's own newest Secret by name,
-// metadata only. A hold a person set (no marker) is left alone; a missing
-// Secret, or a failed read, is a warning and never fails the install.
-func (c *Cluster) holdEndLabels(ctx context.Context, namespace, release string) []string {
+// endHold removes a hold of ours from the release's newest Secret after a
+// successful install. Helm carries release Secret labels into the next
+// revision, so the upgrade does not drop keep-until by itself; and
+// `--labels keep-until=null` is no way to clear it, because Helm deletes
+// "null" only on the upgrade path — a first `upgrade --install` stores the
+// literal, which the engine reads as an unparsable hold, forever. So the
+// labels are removed afterwards, by name, reading metadata only. A hold a
+// person set (no marker) is left alone. Nothing here fails the install: a
+// missing Secret or a failed write is a warning.
+func (c *Cluster) endHold(ctx context.Context, namespace, release string) {
 	secrets, err := c.releaseSecrets(ctx, namespace, "owner=helm,name in ("+release+")",
 		func(r string) bool { return r == release })
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "harness: WARNING: cannot read the release Secret of %s to end its sleep hold (%v); installing anyway\n", release, err)
+		fmt.Fprintf(os.Stderr, "harness: WARNING: cannot read the release Secret of %s to end its sleep hold (%v)\n", release, err)
 
-		return nil
+		return
 	}
 
 	if len(secrets) == 0 {
-		fmt.Fprintf(os.Stderr, "harness: no release Secret for %s yet (a first install has none), so no sleep hold to end; installing\n", release)
+		fmt.Fprintf(os.Stderr, "harness: WARNING: no release Secret found for %s after the install; no sleep hold to end\n", release)
 
-		return nil
+		return
 	}
 
-	if secrets[0].labels[c.sleepHoldKey()] == "" {
-		return nil
+	s := secrets[0]
+	if s.labels[c.sleepHoldKey()] == "" {
+		return
 	}
 
-	return []string{c.keepUntilKey() + "=null", c.sleepHoldKey() + "=null"}
+	if err := c.writeLabels(ctx, namespace, s.name, nil, c.keepUntilKey(), c.sleepHoldKey()); err != nil {
+		fmt.Fprintf(os.Stderr, "harness: WARNING: could not end the sleep hold on %s/%s (%v); the lane stays held until it expires\n", namespace, s.name, err)
+	}
 }
 
 func (c *Cluster) keepUntilKey() string { return c.labelDomain() + "/keep-until" }
