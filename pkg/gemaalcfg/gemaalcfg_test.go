@@ -41,6 +41,24 @@ func TestParseFull(t *testing.T) {
 	assert.Equal(t, "http://gemaal.gemaal-system.svc:8080", cfg.Server)
 }
 
+func TestParseLanes(t *testing.T) {
+	cfg, err := Parse([]byte("lanes: true\ntestNamespace: acme-shop-customer-test\n"))
+	require.NoError(t, err)
+	assert.True(t, cfg.Lanes)
+	assert.Equal(t, "acme-shop-customer-test", cfg.TestNamespace)
+
+	// Off and empty by default: a repo that has not opted in is unchanged.
+	cfg, err = Parse([]byte("personalNamespace: emp-{slug}\n"))
+	require.NoError(t, err)
+	assert.False(t, cfg.Lanes)
+	assert.Empty(t, cfg.TestNamespace)
+
+	// The namespace may be written down before lane mode is switched on.
+	cfg, err = Parse([]byte("testNamespace: acme-shop-customer-test\n"))
+	require.NoError(t, err)
+	assert.False(t, cfg.Lanes)
+}
+
 func TestParseEmpty(t *testing.T) {
 	for _, doc := range []string{"", "{}"} {
 		cfg, err := Parse([]byte(doc))
@@ -80,6 +98,16 @@ func TestParseValidation(t *testing.T) {
 			name:    "unknown field is a typo",
 			yaml:    "personalNamespac: emp-{slug}",
 			wantErr: "personalNamespac",
+		},
+		{
+			name:    "test namespace that is not a -test one",
+			yaml:    "testNamespace: acme-shop-customer",
+			wantErr: `must end in "-test"`,
+		},
+		{
+			name:    "test namespace that is not a label",
+			yaml:    "testNamespace: Acme_shop-test",
+			wantErr: "not a valid RFC1123 label",
 		},
 		{
 			name:    "server without a scheme",

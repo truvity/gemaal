@@ -22,10 +22,23 @@
 //	           identity chain → email → slug → personal-namespace template
 //	release:   Options.Release → GEMAAL_RELEASE →
 //	           CI (r{run}-a{attempt}) → Options.App
+//
+// Lane mode (opt-in: gemaal.yaml lanes, GEMAAL_LANES, Options.Lanes)
+// moves both halves onto one shared namespace per installation and
+// lane-derived release names — see lane.go:
+//
+//	lane:      Options.Lane → GEMAAL_LANE → CI (ci-{run id}) →
+//	           identity chain → email → slug → emp-{slug}
+//	namespace: Options.Namespace → GEMAAL_NAMESPACE →
+//	           the test namespace (testNamespace, GEMAAL_TEST_NAMESPACE) →
+//	           the ladder above
+//	release:   Options.Release → GEMAAL_RELEASE →
+//	           {App}-{lane}   (companions {App}-{lane}-infra, -db)
 package harness
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -61,6 +74,21 @@ type Options struct {
 	// are empty.
 	PersonalNamespace string
 
+	// Lanes switches lane mode on (GEMAAL_LANES or gemaal.yaml's lanes
+	// also do): the release becomes "<App>-<lane>" and, with a test
+	// namespace configured, every lane shares it. Off by default, so a
+	// repo that has not opted in resolves exactly as before.
+	Lanes bool
+
+	// Lane overrides lane resolution entirely (the GEMAAL_LANE path).
+	Lane string
+
+	// TestNamespace is the installation's shared "-test" namespace,
+	// used for every lane when lane mode is on. Wins over
+	// GEMAAL_TEST_NAMESPACE and Config's; explicit Namespace and
+	// GEMAAL_NAMESPACE still win over it.
+	TestNamespace string
+
 	// Config supplies committed defaults (personal-namespace template,
 	// identity map). Optional.
 	Config *gemaalcfg.Config
@@ -88,24 +116,113 @@ type Options struct {
 // the identity rung is reached, no env written (see Tenant.Export). Both
 // halves are bounds- and shape-asserted before anything uses them.
 func Resolve(ctx context.Context, o Options) (Tenant, error) {
-	namespace, err := ResolveNamespace(ctx, o)
+	memo := &slugMemo{}
+
+	lanes, err := o.LanesEnabled()
 	if err != nil {
 		return Tenant{}, err
 	}
 
-	release, err := ResolveRelease(o)
+	var lane string
+
+	if lanes {
+		if lane, err = resolveLane(ctx, o, memo); err != nil {
+			return Tenant{}, err
+		}
+
+		// The release ladder reads the lane from the options, so the
+		// resolved lane is the one it uses.
+		o.Lane = lane
+	}
+
+	namespace, err := resolveValidNamespace(ctx, o, memo)
 	if err != nil {
 		return Tenant{}, err
 	}
 
-	return Tenant{Namespace: namespace, Release: release}, nil
+	release, err := resolveValidRelease(o, lane, lanes)
+	if err != nil {
+		return Tenant{}, err
+	}
+
+	return Tenant{Namespace: namespace, Release: release, Lane: lane}, nil
+}
+
+// ResolveLaneNamespace resolves the namespace and the lane together —
+// what sleep and wake need and a release name they do not — walking the
+// identity chain once.
+func ResolveLaneNamespace(ctx context.Context, o Options) (namespace, lane string, err error) {
+	memo := &slugMemo{}
+
+	if lane, err = resolveLane(ctx, o, memo); err != nil {
+		return "", "", err
+	}
+
+	if namespace, err = resolveValidNamespace(ctx, o, memo); err != nil {
+		return "", "", err
+	}
+
+	return namespace, lane, nil
 }
 
 // ResolveRelease resolves the release half of the tenant, for callers
 // that need the halves independently (whoami prints each on its own — a
-// missing release must not hide the namespace). Resolve calls this one.
+// missing release must not hide the namespace). Resolve calls the same
+// ladder. In lane mode the release derives from the lane; this form
+// has no context to walk the identity chain with, so it succeeds only
+// when the lane is already known (Options.Lane, GEMAAL_LANE, CI) — use
+// ResolveReleaseContext otherwise.
 func ResolveRelease(o Options) (string, error) {
-	release, err := resolveRelease(o)
+	lanes, err := o.LanesEnabled()
+	if err != nil {
+		return "", err
+	}
+
+	var lane string
+
+	if lanes {
+		l, ok := laneWithoutIdentity(o)
+		if !ok && o.Release == "" && os.Getenv(EnvRelease) == "" {
+			return "", errors.New("lane mode: the lane needs the identity chain; use ResolveReleaseContext (or Resolve), or set Options.Lane / " + EnvLane)
+		}
+
+		if ok {
+			if err := ValidateLane(l); err != nil {
+				return "", err
+			}
+
+			lane = l
+			o.Lane = l
+		}
+	}
+
+	return resolveValidRelease(o, lane, lanes)
+}
+
+// ResolveReleaseContext is ResolveRelease for callers that can afford
+// the identity chain: in lane mode it resolves the lane first, through
+// the same ladder as ResolveLane. Outside lane mode it is ResolveRelease.
+func ResolveReleaseContext(ctx context.Context, o Options) (string, error) {
+	lanes, err := o.LanesEnabled()
+	if err != nil {
+		return "", err
+	}
+
+	var lane string
+
+	if lanes {
+		if lane, err = resolveLane(ctx, o, &slugMemo{}); err != nil {
+			return "", err
+		}
+
+		o.Lane = lane
+	}
+
+	return resolveValidRelease(o, lane, lanes)
+}
+
+func resolveValidRelease(o Options, lane string, lanes bool) (string, error) {
+	release, err := resolveRelease(o, lane, lanes)
 	if err != nil {
 		return "", err
 	}
@@ -119,9 +236,13 @@ func ResolveRelease(o Options) (string, error) {
 
 // ResolveNamespace resolves the namespace half of the tenant, for
 // callers that need only that (whoami's independent halves, a bare
-// `kubectl -n`). Resolve is the full path and calls this one.
+// `kubectl -n`). Resolve is the full path and calls the same ladder.
 func ResolveNamespace(ctx context.Context, o Options) (string, error) {
-	namespace, err := resolveNamespace(ctx, o)
+	return resolveValidNamespace(ctx, o, &slugMemo{})
+}
+
+func resolveValidNamespace(ctx context.Context, o Options, memo *slugMemo) (string, error) {
+	namespace, err := resolveNamespace(ctx, o, memo)
 	if err != nil {
 		return "", err
 	}
@@ -133,7 +254,7 @@ func ResolveNamespace(ctx context.Context, o Options) (string, error) {
 	return namespace, nil
 }
 
-func resolveNamespace(ctx context.Context, o Options) (string, error) {
+func resolveNamespace(ctx context.Context, o Options, memo *slugMemo) (string, error) {
 	if o.Namespace != "" {
 		return o.Namespace, nil
 	}
@@ -142,7 +263,38 @@ func resolveNamespace(ctx context.Context, o Options) (string, error) {
 		return ns, nil
 	}
 
+	// Lane mode with a configured test namespace: every lane shares it.
+	// Without one the personal ladder below stays in force, so lane mode
+	// can be adopted before the namespace exists.
+	lanes, err := o.LanesEnabled()
+	if err != nil {
+		return "", err
+	}
+
+	if ns := o.testNamespace(); lanes && ns != "" {
+		if err := ValidateTestNamespace(ns); err != nil {
+			return "", err
+		}
+
+		return ns, nil
+	}
+
 	// The identity rung: evidence → email → slug → template.
+	slug, err := o.slug(ctx, memo)
+	if err != nil {
+		return "", err
+	}
+
+	return RenderNamespace(o.personalNamespace(), slug)
+}
+
+// slug walks the identity rung: evidence → email → slug. The result is
+// remembered in memo, so one resolution walks the chain once.
+func (o Options) slug(ctx context.Context, memo *slugMemo) (string, error) {
+	if memo != nil && memo.done {
+		return memo.slug, nil
+	}
+
 	chain := o.Chain
 	if len(chain) == 0 {
 		chain = identity.DefaultChain(o.Kubecontext, o.Kubeconfig)
@@ -163,7 +315,11 @@ func resolveNamespace(ctx context.Context, o Options) (string, error) {
 		return "", fmt.Errorf("map %s (evidence: %s) to a slug: %w", res.Email, res.Driver, err)
 	}
 
-	return RenderNamespace(o.personalNamespace(), slug)
+	if memo != nil {
+		memo.slug, memo.done = slug, true
+	}
+
+	return slug, nil
 }
 
 // SlugResolver returns the email→slug resolver the namespace ladder
@@ -229,13 +385,23 @@ func (o Options) personalNamespace() string {
 	return gemaalcfg.DefaultPersonalNamespace
 }
 
-func resolveRelease(o Options) (string, error) {
+func resolveRelease(o Options, lane string, lanes bool) (string, error) {
 	if o.Release != "" {
 		return o.Release, nil
 	}
 
 	if r := os.Getenv(EnvRelease); r != "" {
 		return r, nil
+	}
+
+	// Lane mode: <App>-<lane>. The ring companions derive from it
+	// (InfraRelease, DBRelease) and ReleaseName asserts all three fit.
+	if lanes {
+		if o.App == "" {
+			return "", errors.New("no release: lane mode names the release <app>-<lane>, so set Options.App (or Options.Release / " + EnvRelease + ")")
+		}
+
+		return ReleaseName(o.App, lane)
 	}
 
 	if r, ok := ciRelease(); ok {

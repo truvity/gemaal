@@ -17,6 +17,13 @@ type Tenant struct {
 
 	// Release is the Helm release name inside that namespace.
 	Release string
+
+	// Lane is the lane the tenant belongs to ("emp-<slug>" or
+	// "ci-<run id>", see ResolveLane) when lane mode is on; empty
+	// otherwise. It is informational for the install itself — the
+	// release name already carries it — and is what sleep and wake
+	// select by.
+	Lane string
 }
 
 // String renders the tenant as namespace/release.
@@ -30,6 +37,17 @@ const (
 
 	// EnvRelease overrides release resolution.
 	EnvRelease = "GEMAAL_RELEASE"
+
+	// EnvLane overrides lane resolution (see ResolveLane).
+	EnvLane = "GEMAAL_LANE"
+
+	// EnvLanes switches lane mode on ("true"/"1"): lane-derived release
+	// names and, with a test namespace, the shared installation
+	// namespace. gemaal.yaml's lanes key is the committed form.
+	EnvLanes = "GEMAAL_LANES"
+
+	// EnvTestNamespace overrides gemaal.yaml's testNamespace.
+	EnvTestNamespace = "GEMAAL_TEST_NAMESPACE"
 
 	// EnvKubecontext carries the kubeconfig context the tenant was
 	// resolved against.
@@ -49,6 +67,10 @@ const (
 
 	// EnvCIRunAttempt is the re-run attempt within one run.
 	EnvCIRunAttempt = "GITHUB_RUN_ATTEMPT"
+
+	// EnvCIRunID is GitHub's run id: shared by every attempt of one
+	// run, which is exactly what makes a re-run reuse its CI lane.
+	EnvCIRunID = "GITHUB_RUN_ID"
 )
 
 // Bounds asserted at resolution time rather than discovered in
@@ -72,6 +94,10 @@ func (t Tenant) Env(kubecontext string) []string {
 
 	if t.Release != "" {
 		env = append(env, EnvRelease+"="+t.Release)
+	}
+
+	if t.Lane != "" {
+		env = append(env, EnvLane+"="+t.Lane)
 	}
 
 	if kubecontext != "" {

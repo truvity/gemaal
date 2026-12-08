@@ -46,6 +46,22 @@ type Config struct {
 	// DefaultPersonalNamespace when empty.
 	PersonalNamespace string `yaml:"personalNamespace"`
 
+	// Lanes opts the repo into lane mode: one namespace per
+	// installation shared by every lane (emp-<slug> for a person,
+	// ci-<run id> for CI) and lane-derived release names
+	// (<app>-<lane>, <app>-<lane>-infra, <app>-<lane>-db). Off by
+	// default — a repo that has not opted in resolves exactly as
+	// before. Overridable by GEMAAL_LANES.
+	Lanes bool `yaml:"lanes"`
+
+	// TestNamespace is the installation's shared test namespace,
+	// "<vendor>-<project>-<customer>-test". Used for EVERY lane when
+	// lanes is on and ignored otherwise, so a namespace can be written
+	// down before it exists and lane mode adopted first (it then keeps
+	// the personalNamespace path). Must end in "-test". Overridable by
+	// GEMAAL_TEST_NAMESPACE.
+	TestNamespace string `yaml:"testNamespace"`
+
 	// Clusters maps KUBECONTEXT NAMES (kubeconfig stays the cluster
 	// registry — no name indirection) to per-cluster deploy inputs.
 	Clusters map[string]Cluster `yaml:"clusters"`
@@ -156,6 +172,12 @@ func (c *Config) validate() error {
 		return fmt.Errorf("personalNamespace %q must contain %s", c.PersonalNamespace, slugPlaceholder)
 	}
 
+	if c.TestNamespace != "" {
+		if err := validTestNamespace(c.TestNamespace); err != nil {
+			return err
+		}
+	}
+
 	if len(c.Identity.Emails) > 0 && c.Identity.File != "" {
 		return errors.New("identity: emails and file are both set — the map must have exactly one source")
 	}
@@ -165,6 +187,23 @@ func (c *Config) validate() error {
 	}
 
 	return validateEmailSlugs(c.Identity.Emails, "identity.emails")
+}
+
+// validTestNamespace asserts testNamespace: a namespace label ending in
+// "-test". The suffix is a safety rail — lanes are ephemeral and swept,
+// so a mis-set key must not point them at a namespace that is not a test
+// one. (pkg/harness.ValidateTestNamespace is the same rule for the
+// env and option forms; this package cannot import it.)
+func validTestNamespace(ns string) error {
+	if len(ns) > 63 || !slugShape.MatchString(ns) {
+		return fmt.Errorf("testNamespace %q is not a valid RFC1123 label of at most 63 characters", ns)
+	}
+
+	if !strings.HasSuffix(ns, "-test") {
+		return fmt.Errorf("testNamespace %q must end in \"-test\"", ns)
+	}
+
+	return nil
 }
 
 // validateEmailSlugs asserts every entry of an email→slug map: keys are
