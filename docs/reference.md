@@ -13,6 +13,8 @@ and those disagree, the source is right.
 | `install` | client-side `helm upgrade --install` of the ring pair, ledger labels stamped (`--chart`, `--infra-chart`, `--ttl`, `--keep-until`) |
 | `uninstall` | uninstall the ring pair — `<release>` first, then `<release>-infra` |
 | `decommission` | uninstall the resolved tenant's ring pair **now**: the explicit end-of-life call |
+| `sleep` | scale the resolved lane's workloads to 0 (replicas recorded in `<labelDomain>/replicas-before-sleep`) and hibernate its CNPG Clusters (`cnpg.io/hibernation=on`); nothing is deleted; idempotent |
+| `wake` | resume the lane's CNPG Clusters, restore the recorded replicas and drop the record; idempotent |
 | `plan` | ConnectRPC: what the service would do (`--namespace`, `--release` narrow it) |
 | `checkout` | ConnectRPC: claim a tenant for a period (`--namespace`, `--release`, `--for`) |
 | `extend` | ConnectRPC: push the keep-until out (`--namespace`, `--release`, `--for`) |
@@ -50,6 +52,33 @@ Each rung explicit, first hit wins.
 **Release**
 `Options.Release` → `GEMAAL_RELEASE` → CI (`r{run}-a{attempt}`) →
 `Options.App`
+
+**Lane mode** (opt-in: `lanes: true` in gemaal.yaml, `GEMAAL_LANES=true`,
+`--lanes`, `Options.Lanes`; `GEMAAL_LANES=false` switches a committed
+`lanes: true` off for one run). Everything above stays the default; with
+the switch on:
+
+- **Lane** — `Options.Lane` → `GEMAAL_LANE` → CI (`ci-{GITHUB_RUN_ID}`,
+  no attempt: a re-run reuses its lane) → identity chain → slug →
+  `emp-{slug}`. Validated: `emp-<slug>` or `ci-<digits>`, an RFC1123
+  label, at most 45 characters (so a component name still fits Helm's
+  53-character release bound with its `-infra` companion).
+- **Namespace** — `Options.Namespace` → `GEMAAL_NAMESPACE` → the
+  installation's test namespace (`Options.TestNamespace` →
+  `GEMAAL_TEST_NAMESPACE` → gemaal.yaml `testNamespace`, which must end
+  in `-test`) → the personal-namespace ladder above. With no test
+  namespace configured the personal namespace stays, so lane mode can be
+  adopted before the `-test` namespace exists.
+- **Release** — `Options.Release` → `GEMAAL_RELEASE` →
+  `<App>-<lane>` (`harness.ReleaseName`); companions
+  `<App>-<lane>-infra` and `<App>-<lane>-db`
+  (`harness.InfraReleaseName`, `harness.DBReleaseName`).
+- **Tier** — `harness.Tier(namespace, lane)`: for a `-test` namespace
+  from the lane (`emp-` → employee, `ci-` → ci), for every other
+  namespace exactly `TierForNamespace`.
+
+The resolved lane is exported as `GEMAAL_LANE` next to the other
+variables, and `gemaalctl whoami` prints it.
 
 **Slug**
 `Options.Resolver` → the `gemaal.yaml` identity map → the interim

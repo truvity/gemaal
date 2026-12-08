@@ -51,6 +51,9 @@ personal namespace with the application's name as the release
 (`emp-jdoe` / `myapp`); a CI install lives in a per-repo namespace with
 a per-run release (`ci-myorg-myapp` / `r123-a1`).
 
+(Lane mode, below, moves both onto one shared namespace per
+installation and lane-derived release names.)
+
 Derived names, for a tenant `<ns>/<rel>`: an object-store prefix
 `<ns>/<rel>/` in the shared test bucket, a parameter-store subtree
 `<test-root>/<ns>/<rel>/...`, a database `t_<ns>_<rel>` (sanitized),
@@ -63,6 +66,82 @@ engineer, per-run for CI. An *execution* is one test run inside it.
 Everything a test creates carries the execution id, and assertions
 filter by it — which is what makes re-running tests in a standing
 install the normal case rather than an edge case.
+
+### Lanes: one namespace per installation
+
+*Opt-in; everything above is still the default.* Per-tenant namespaces
+(`emp-<slug>`, `ci-<org>-<repo>`) cost a namespace — and its quota,
+network policy, secret copies — per person and per repository. In lane
+mode every person and every CI run of one installation shares ONE
+namespace, `<vendor>-<project>-<customer>-test`, and is told apart by
+its **lane**:
+
+| Lane | Whose | Derived from |
+|---|---|---|
+| `emp-<slug>` | a person | the `emp:{slug}` group in the kube token, as today |
+| `ci-<GITHUB_RUN_ID>` | one CI run | the run id — **no attempt suffix**, so a re-run reuses the lane |
+
+A lane's releases are named from the lane, so the lane is recoverable
+from any release name and two lanes never collide:
+`<component>-<lane>`, `<component>-<lane>-infra`, `<component>-<lane>-db`
+(the last already matches the database sweep grammar above). The tenant
+the service watches is still a `(namespace, release)` pair; what changes
+is that many tenants share a namespace and a *lane* groups them.
+
+The switch is `lanes: true` in `gemaal.yaml` (or `GEMAAL_LANES`,
+`--lanes`); the installation's namespace is `testNamespace` (it must end
+in `-test`). The two are separable on purpose: until the `-test`
+namespace exists a repo can set `lanes: true` alone and keep installing
+into today's `emp-<slug>` / `ci-*` namespaces with lane-derived release
+names; a repo that sets neither resolves exactly as before. The client
+tier follows the lane (`harness.Tier`): a `-test` namespace names no one,
+so `emp-` → employee and `ci-` → ci come from the lane, while every other
+namespace keeps the namespace-name rule.
+
+#### Sleep instead of delete (employee lanes)
+
+An idle employee lane **sleeps**: nothing is deleted, so the database and
+everything in it survive; only what costs compute stops. CI lanes keep
+their delete — a CI run's result is its test report, not its state.
+
+- `gemaalctl sleep` selects the lane's Deployments and StatefulSets (by
+  `meta.helm.sh/release-name`, else the `app.kubernetes.io/instance`
+  label, matched against the lane's three release forms — another
+  lane's objects are never in reach), records each one's replicas in the
+  annotation `<labelDomain>/replicas-before-sleep` (`gemaal.io/…` by
+  default) and scales it to 0 through the **scale subresource** under
+  field manager **`gemaal`**. A workload already at 0 is skipped, so a
+  repeated sleep never overwrites the record with a 0.
+- A CloudNativePG Cluster of the lane — helm release in the lane, or
+  named `<release>-pg` for a release in the lane, the
+  `<component>-<lane>-infra-pg` pattern — is **hibernated** with the
+  CNPG 1.30 annotation `cnpg.io/hibernation=on`: the pods go, the PVCs
+  stay.
+- `gemaalctl wake` is the inverse, database first: it removes the
+  hibernation annotation, restores each recorded replica count (scale,
+  then drop the record, so an interrupted wake is simply run again) and
+  leaves a workload that already runs alone — only its stale record is
+  dropped. Both verbs are idempotent.
+- **`helm upgrade` of a sleeping lane restores the replicas.** The
+  harness's install path guarantees it two ways. Helm 4 applies
+  server-side, where `spec.replicas` is owned by the `gemaal` manager
+  after a sleep and a plain upgrade would conflict; `Cluster.ForceConflicts`
+  (set by `gemaalctl install` in lane mode whenever the helm on PATH is
+  Helm 4) adds `--force-conflicts` so helm takes the field back. Helm 3's
+  three-way merge re-asserts chart-set fields on its own. Second,
+  `gemaalctl install` wakes an employee lane first, because a hibernated
+  database would stall the release's own migrations and a chart that
+  leaves `replicas` unset would otherwise keep the zero. A chart whose
+  replicas are owned by an HPA is the one case the harness cannot fix
+  for you: the HPA's own floor decides.
+
+Who calls `sleep`, and when, is deliberately **not** in the client
+library: the automatic idle sweep belongs to the service's engine, which
+decides idleness from the ledger; this layer only provides the verbs.
+Sleeping needs `get` on deployments, statefulsets and CNPG Clusters,
+`patch` on `deployments/scale` and `statefulsets/scale`, and `patch`
+(annotate) on the objects it records on — grant them to the roles that
+run `gemaalctl sleep` and `wake`.
 
 ### Tiers
 
@@ -267,6 +346,18 @@ release:   explicit option → GEMAAL_RELEASE →
            CI (r{run}-a{attempt}) → the application name
 ```
 
+In lane mode (opt-in, see *Lanes* above) the same ladders gain a lane
+rung — `GEMAAL_LANE` → CI (`ci-{run id}`) → identity (`emp-{slug}`) —
+and become:
+
+```
+lane:      explicit option → GEMAAL_LANE → ci-{GITHUB_RUN_ID} →
+           identity chain → email → slug → emp-{slug}
+namespace: explicit option → GEMAAL_NAMESPACE →
+           testNamespace (every lane) → the personal ladder above
+release:   explicit option → GEMAAL_RELEASE → {app}-{lane}
+```
+
 Both halves are bounds-asserted at resolution time (63 characters and
 RFC1123 shape for the namespace, Helm's 53 for the release — including
 the derived `<release>-infra` companion). The resolved pair is
@@ -317,7 +408,8 @@ something the tooling can force: a chart whose values contract predates
 gemaal keeps it, and the suite maps the cluster values onto that
 contract by hand (an early adopter does exactly this today — accepted
 for now). The client-side tier helper
-(`TierForNamespace`: `emp-` → employee, `ci-` → ci, else unknown)
+(`TierForNamespace`: `emp-` → employee, `ci-` → ci, else unknown; in a
+shared `-test` namespace `harness.Tier` reads the lane instead)
 exists for the same reason — it is the one rule such mapping code kept
 re-implementing. It is a client convenience only: on the service side
 the tier LABEL stays the machine selector, never the name prefix.

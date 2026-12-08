@@ -6,6 +6,20 @@
 # the resolved slug. {slug} is the only substitution. Default: emp-{slug}.
 personalNamespace: emp-{slug}
 
+# Lane mode — OPT-IN (default: off, and nothing below changes today's
+# behaviour until it is on). One namespace per installation, shared by
+# every lane: emp-<slug> for a person, ci-<GITHUB_RUN_ID> for a CI run
+# (no attempt: a re-run reuses its lane). Releases become <app>-<lane>,
+# <app>-<lane>-infra and <app>-<lane>-db. GEMAAL_LANES overrides.
+#lanes: true
+#
+# The installation's shared test namespace
+# (<vendor>-<project>-<customer>-test; must end in -test). Used for every
+# lane when lanes is on, ignored otherwise — so it can be written down
+# before the namespace exists, and lane mode adopted first (the personal
+# namespace then stays). GEMAAL_TEST_NAMESPACE overrides.
+#testNamespace: acme-shop-customer-test
+
 # Per-cluster deploy inputs, keyed by KUBECONTEXT NAME — kubeconfig
 # stays the cluster registry, there is no name indirection. `values` is
 # opaque: gemaalctl install (and harness.ClusterValuesFile) hand it to
