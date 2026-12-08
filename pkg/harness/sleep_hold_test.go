@@ -29,7 +29,7 @@ func TestSleepHoldsTheLaneTheWayTheEngineReadsIt(t *testing.T) {
 	for _, rel := range []string{"wallet-emp-jdoe", "wallet-emp-jdoe-infra", "wallet-emp-jdoe-db"} {
 		sec := f.newest(rel)
 		assert.Equal(t, stamp(7*24*time.Hour), sec.labels[keepKey], rel)
-		assert.Equal(t, "true", sec.labels[markKey], rel)
+		assert.Equal(t, sec.labels[keepKey], sec.labels[markKey], rel+": the marker names the value sleep wrote")
 	}
 
 	// ... not the older revision, and not any other lane's or the standing release.
@@ -116,7 +116,7 @@ func TestWakeReplacesTheSleepHoldWithAShortOne(t *testing.T) {
 	for _, rel := range []string{"wallet-emp-jdoe", "wallet-emp-jdoe-infra", "wallet-emp-jdoe-db"} {
 		sec := f.newest(rel)
 		assert.Equal(t, stamp(14*time.Hour), sec.labels[keepKey], rel+": the engine's clock is helm activity, not wake")
-		assert.Equal(t, "wake", sec.labels[markKey], rel+": ours, so an install knows to end it")
+		assert.Equal(t, "g"+sec.labels[keepKey], sec.labels[markKey], rel+": ours, so an install knows to end it")
 	}
 
 	// Idempotent: nothing left of ours to replace.
@@ -240,7 +240,9 @@ func TestWakeDoesNotScaleWorkloadsWhenTheDatabaseDidNotResume(t *testing.T) {
 	_, err := c.SleepLane(context.Background(), "ns-test", testLane)
 	require.NoError(t, err)
 
-	f.failOn = "kubectl wait"
+	f.neverReady = true
+	c.DBReadyTimeout = 30 * time.Millisecond
+	c.pollInterval = 5 * time.Millisecond
 
 	_, err = c.WakeLane(context.Background(), "ns-test", testLane)
 	require.ErrorContains(t, err, "workloads left asleep")
@@ -250,7 +252,7 @@ func TestWakeDoesNotScaleWorkloadsWhenTheDatabaseDidNotResume(t *testing.T) {
 	assert.Contains(t, f.objs["deployment/wallet-api"].annotations, "gemaal.io/replicas-before-sleep", "the record survives for a retry")
 
 	// And a retry, with the database back, finishes the job.
-	f.failOn = ""
+	f.neverReady = false
 
 	_, err = c.WakeLane(context.Background(), "ns-test", testLane)
 	require.NoError(t, err)
@@ -282,14 +284,14 @@ func TestWakeRemovesTheHibernationAnnotationAndWaitsForReady(t *testing.T) {
 		switch {
 		case strings.Contains(w, "cnpg.io/hibernation-") && annotate < 0:
 			annotate = i
-		case strings.HasPrefix(w, "kubectl wait --for=condition=Ready clusters.postgresql.cnpg.io/wallet-emp-jdoe-infra-pg -n ns-test --timeout=1m30s"):
+		case w == pollMark+"wallet-emp-jdoe-infra-pg":
 			wait = i
 		case strings.Contains(w, "--subresource=scale") && scale < 0:
 			scale = i
 		}
 	}
 
-	require.GreaterOrEqual(t, wait, 0, "wake waits for the database: %v", f.writes)
+	require.GreaterOrEqual(t, wait, 0, "wake polls the database: %v", f.writes)
 	assert.Less(t, annotate, wait)
 	assert.Less(t, wait, scale, "workloads scale up only after the database is Ready")
 }
@@ -371,7 +373,7 @@ func labelCalls(calls []string) []string {
 }
 
 func TestInstallEndsAHoldOfOursAfterwards(t *testing.T) {
-	for _, mark := range []string{"true", "wake"} {
+	for _, mark := range []string{"20261215T000000Z", "g20261215T000000Z"} {
 		calls, err := installIntoLane(t, secretTable("wallet-emp-jdoe", "gemaal.io/keep-until=20261215T000000Z", "gemaal.io/sleep-hold="+mark), nil)
 		require.NoError(t, err)
 
@@ -413,13 +415,14 @@ func TestInstallWithoutAReleaseSecretWarnsAndContinues(t *testing.T) {
 }
 
 func TestInstallSurvivesAFailedHoldRemoval(t *testing.T) {
-	calls, err := installIntoLane(t, secretTable("wallet-emp-jdoe", "gemaal.io/sleep-hold=wake", "gemaal.io/keep-until=20261215T000000Z"), errors.New("forbidden"))
+	table := secretTable("wallet-emp-jdoe", "gemaal.io/sleep-hold=g20261215T000000Z", "gemaal.io/keep-until=20261215T000000Z")
+	calls, err := installIntoLane(t, table, errors.New("forbidden"))
 	require.NoError(t, err, "a failed label write only warns")
 	assert.Len(t, labelCalls(calls), 1)
 }
 
 func TestInstallReadsOnlyItsOwnReleaseSecretByName(t *testing.T) {
-	calls, err := installIntoLane(t, secretTable("wallet-emp-jdoe", "gemaal.io/sleep-hold=true"), nil)
+	calls, err := installIntoLane(t, secretTable("wallet-emp-jdoe", "gemaal.io/keep-until=20261215T000000Z", "gemaal.io/sleep-hold=20261215T000000Z"), nil)
 	require.NoError(t, err)
 
 	var got string
@@ -433,4 +436,57 @@ func TestInstallReadsOnlyItsOwnReleaseSecretByName(t *testing.T) {
 	assert.Contains(t, got, "-l owner=helm,name in (wallet-emp-jdoe)")
 	assert.Contains(t, got, "--show-labels")
 	assert.NotContains(t, got, "-o json")
+}
+
+// A marker whose keep-until was overwritten since (a person's checkout, the
+// engine's StampKeepUntil) is stale: the value is theirs, only our marker goes.
+func TestInstallDropsAStaleMarkerAndKeepsTheKeepUntil(t *testing.T) {
+	calls, err := installIntoLane(t, secretTable("wallet-emp-jdoe", "gemaal.io/keep-until=20270101T000000Z", "gemaal.io/sleep-hold=20261215T000000Z"), nil)
+	require.NoError(t, err)
+
+	labels := labelCalls(calls) // the wake before the install and the install itself
+	require.NotEmpty(t, labels)
+
+	for _, l := range labels {
+		assert.Contains(t, l, "gemaal.io/sleep-hold-")
+		assert.NotContains(t, l, "gemaal.io/keep-until", "not ours any more")
+	}
+}
+
+func TestWakeLeavesAnOverwrittenKeepUntilAlone(t *testing.T) {
+	f := laneKube()
+	c := newSleepCluster(f)
+
+	_, err := c.SleepLane(context.Background(), "ns-test", testLane)
+	require.NoError(t, err)
+
+	person := stamp(30 * 24 * time.Hour)
+	f.newest("wallet-emp-jdoe").labels[keepKey] = person // checkout after the sleep
+
+	_, err = c.WakeLane(context.Background(), "ns-test", testLane)
+	require.NoError(t, err)
+
+	sec := f.newest("wallet-emp-jdoe")
+	assert.Equal(t, person, sec.labels[keepKey], "the person's hold is untouched")
+	assert.NotContains(t, sec.labels, markKey, "only the stale marker went")
+
+	// The ones sleep wrote and nobody touched are replaced as usual.
+	assert.Equal(t, "g"+stamp(14*time.Hour), f.newest("wallet-emp-jdoe-db").labels[markKey])
+}
+
+func TestAGraceIsNotExtendedByASecondWake(t *testing.T) {
+	f := laneKube()
+	c := newSleepCluster(f)
+
+	_, err := c.SleepLane(context.Background(), "ns-test", testLane)
+	require.NoError(t, err)
+
+	_, err = c.WakeLane(context.Background(), "ns-test", testLane)
+	require.NoError(t, err)
+
+	writes := len(f.writes)
+
+	_, err = c.WakeLane(context.Background(), "ns-test", testLane)
+	require.NoError(t, err)
+	assert.Len(t, f.writes, writes)
 }

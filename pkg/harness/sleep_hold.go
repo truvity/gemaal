@@ -39,15 +39,44 @@ const MaxHold = 7 * 24 * time.Hour
 // be the next tick's deletion.
 const DefaultWakeHold = 14 * time.Hour
 
-// LabelSleepHold marks (under the label domain) a keep-until that sleep
-// wrote ("true") or that a wake left as its grace ("wake"), so wake
-// replaces only sleep's own hold and an install ends only holds of ours —
-// never one a person set. Helm 4 carries release Secret labels into the
-// next revision, so an upgrade does not drop either label by itself.
+// LabelSleepHold marks (under the label domain) a keep-until that is
+// OURS. The marker carries the very value of the keep-until it was written
+// with — sleep's hold — or that value behind a "g" for a wake's grace. A
+// hold is ours only while keep-until still EQUALS what the marker names:
+// anyone who overwrote keep-until since (a person's checkout, the engine's
+// StampKeepUntil) leaves a stale marker, which is dropped on sight and
+// never lets us touch their value. Helm 4 carries release Secret labels
+// into the next revision, so an upgrade does not drop either label.
 const LabelSleepHold = "sleep-hold"
 
-// markWake is the marker value of a wake's grace hold.
-const markWake = "wake"
+// markGrace prefixes the marker of a wake's grace hold.
+const markGrace = "g"
+
+type holdState int
+
+const (
+	holdNone  holdState = iota // no marker
+	holdSleep                  // sleep's hold, intact
+	holdGrace                  // wake's grace, intact
+	holdStale                  // a marker whose keep-until was overwritten
+)
+
+// holdOf classifies the hold on one release Secret.
+func (c *Cluster) holdOf(labels map[string]string) holdState {
+	mark := labels[c.sleepHoldKey()]
+	keep := labels[c.keepUntilKey()]
+
+	switch {
+	case mark == "":
+		return holdNone
+	case keep != "" && mark == keep:
+		return holdSleep
+	case keep != "" && mark == markGrace+keep:
+		return holdGrace
+	default:
+		return holdStale
+	}
+}
 
 func (c *Cluster) sleepHold() time.Duration {
 	if c.SleepHold > 0 {
@@ -170,11 +199,19 @@ func (c *Cluster) endHold(ctx context.Context, namespace, release string) {
 	}
 
 	s := secrets[0]
-	if s.labels[c.sleepHoldKey()] == "" {
+
+	var remove []string
+
+	switch c.holdOf(s.labels) {
+	case holdNone:
 		return
+	case holdSleep, holdGrace:
+		remove = []string{c.keepUntilKey(), c.sleepHoldKey()}
+	case holdStale:
+		remove = []string{c.sleepHoldKey()} // keep-until is somebody else's now
 	}
 
-	if err := c.writeLabels(ctx, namespace, s.name, nil, c.keepUntilKey(), c.sleepHoldKey()); err != nil {
+	if err := c.writeLabels(ctx, namespace, s.name, nil, remove...); err != nil {
 		fmt.Fprintf(os.Stderr, "harness: WARNING: could not end the sleep hold on %s/%s (%v); the lane stays held until it expires\n", namespace, s.name, err)
 	}
 }
@@ -225,17 +262,16 @@ func (c *Cluster) holdLane(ctx context.Context, namespace, lane string, report *
 		if existing, err := time.Parse(KeepUntilLayout, s.labels[c.keepUntilKey()]); err == nil {
 			// Held already: by a person for longer, or by us with more
 			// than half the hold still to run — leave it, write nothing.
-			if existing.After(until) || (s.labels[c.sleepHoldKey()] == "true" && existing.After(c.now().Add(c.sleepHold()/2))) {
+			if existing.After(until) || (c.holdOf(s.labels) == holdSleep && existing.After(c.now().Add(c.sleepHold()/2))) {
 				report.unchanged(ref)
 
 				continue
 			}
 		}
 
-		err := c.writeLabels(ctx, namespace, s.name, map[string]string{
-			c.keepUntilKey(): until.UTC().Format(KeepUntilLayout),
-			c.sleepHoldKey(): "true",
-		})
+		stamp := until.UTC().Format(KeepUntilLayout)
+
+		err := c.writeLabels(ctx, namespace, s.name, map[string]string{c.keepUntilKey(): stamp, c.sleepHoldKey(): stamp})
 		if err != nil {
 			errs = append(errs, fmt.Errorf("label %s/%s: %w", namespace, ref, err))
 
@@ -248,8 +284,9 @@ func (c *Cluster) holdLane(ctx context.Context, namespace, lane string, report *
 	return errors.Join(errs...)
 }
 
-// releaseHold replaces the hold sleep wrote (and only that one) with the
-// short WakeHold, or clears it when the wake hold is zero.
+// releaseHold replaces the hold sleep wrote (and only while keep-until is
+// still what sleep wrote) with the short WakeHold, or clears it when the
+// wake hold is zero. A stale marker is dropped, keep-until left alone.
 func (c *Cluster) releaseHold(ctx context.Context, namespace, lane string, report *LaneReport) error {
 	secrets, err := c.laneSecrets(ctx, namespace, lane)
 	if err != nil {
@@ -261,18 +298,24 @@ func (c *Cluster) releaseHold(ctx context.Context, namespace, lane string, repor
 	for _, s := range secrets {
 		ref := "secret/" + s.name
 
-		if s.labels[c.sleepHoldKey()] != "true" { // sleep's own hold only: a wake's grace or a person's stays
+		var err error
+
+		switch c.holdOf(s.labels) {
+		case holdSleep:
+			if hold := c.wakeHold(); hold > 0 {
+				grace := c.now().Add(hold).UTC().Format(KeepUntilLayout)
+				err = c.writeLabels(ctx, namespace, s.name,
+					map[string]string{c.keepUntilKey(): grace, c.sleepHoldKey(): markGrace + grace})
+			} else {
+				err = c.writeLabels(ctx, namespace, s.name, nil, c.keepUntilKey(), c.sleepHoldKey())
+			}
+		case holdStale:
+			// keep-until was overwritten since: it is not ours to touch.
+			err = c.writeLabels(ctx, namespace, s.name, nil, c.sleepHoldKey())
+		default: // no hold, or a grace already in place
 			report.unchanged(ref)
 
 			continue
-		}
-
-		var err error
-		if hold := c.wakeHold(); hold > 0 {
-			err = c.writeLabels(ctx, namespace, s.name,
-				map[string]string{c.keepUntilKey(): c.now().Add(hold).UTC().Format(KeepUntilLayout), c.sleepHoldKey(): markWake})
-		} else {
-			err = c.writeLabels(ctx, namespace, s.name, nil, c.keepUntilKey(), c.sleepHoldKey())
 		}
 
 		if err != nil {

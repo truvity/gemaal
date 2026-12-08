@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -168,7 +169,7 @@ func TestSleepThenUpgradeRestoresReplicasAgainstRealKind(t *testing.T) {
 
 	keep, marker := f.holdLabels()
 	require.NotEmpty(t, keep, "sleep holds the lane against the TTL sweep")
-	require.Equal(t, "true", marker)
+	require.Equal(t, keep, marker, "the marker names the keep-until sleep wrote")
 
 	// The lane install of a NEW version: wakes, then upgrades with the
 	// flag where helm has one, and ends at the chart's replicas.
@@ -256,4 +257,38 @@ func TestHelm3ThenHelm4ForceConflictsAgainstRealKind(t *testing.T) {
 
 	f.install(helm4, f.lane, 5)
 	require.Equal(t, "5", f.replicas())
+}
+
+// TestDeployAppOnASleptLaneAgainstRealKind goes through the helper
+// harness.Suite deploys with: DeployApp in lane mode must stamp the lane as
+// the execution id (not local-<time>, which lane mode refuses), wake the
+// lane and end the hold.
+func TestDeployAppOnASleptLaneAgainstRealKind(t *testing.T) {
+	f := newLaneFixture(t)
+	c := f.cluster
+
+	f.install(c, f.lane, 2)
+
+	_, err := c.SleepLane(f.ctx, f.namespace, f.lane)
+	require.NoError(t, err)
+	require.Equal(t, "0", f.replicas())
+
+	gitRoot := t.TempDir()
+	charts := filepath.Join(gitRoot, "dist", "lanechart", "charts")
+	require.NoError(t, os.MkdirAll(charts, 0o750))
+	require.NoError(t, f.runner.Run(f.ctx, "helm", "package", f.chart, "--destination", charts))
+
+	tenant := Tenant{Namespace: f.namespace, Release: f.release, Lane: f.lane}
+	require.NoError(t, DeployApp(f.ctx, c, tenant, gitRoot, "lanechart", nil, []string{"replicas=3"}))
+	require.Equal(t, "3", f.replicas(), "the deploy woke the lane and restored the chart's replicas")
+
+	secrets, err := c.releaseSecrets(f.ctx, f.namespace, "owner=helm,name in ("+f.release+")",
+		func(r string) bool { return r == f.release })
+	require.NoError(t, err)
+	require.Len(t, secrets, 1)
+	assert.Equal(t, f.lane, secrets[0].labels["gemaal.io/execution-id"], "the lane, exactly")
+
+	keep, marker := f.holdLabels()
+	assert.Empty(t, keep)
+	assert.Empty(t, marker)
 }

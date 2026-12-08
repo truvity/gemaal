@@ -91,7 +91,8 @@ them.
 **Name limits.** A lane is `emp-<label>` or `ci-<digits>`, an RFC1123
 label of at most **39** characters, and an employee slug may not end in
 `-db` or `-infra` (the release would be at once a lane's companion and
-another lane's application). The 39 comes from CloudNativePG, not Helm:
+another lane's application) nor contain an `emp` or `ci` segment
+(`wallet-emp-ci-5` would also read as a release of lane `ci-5`). The 39 comes from CloudNativePG, not Helm:
 a lane's own CNPG Cluster is `<release>-infra-pg` (or `<release>-pg`) and
 CNPG caps a Cluster name at **50** characters and requires a DNS-1035
 label (its admission webhook, `validateName` in
@@ -123,7 +124,9 @@ every other namespace keeps the namespace-name rule.
 
 **Explicit values do not silently win.** In lane mode an explicit release
 (`Options.Release`, `GEMAAL_RELEASE`) must be one of the lane's release
-forms, and an explicit namespace (`Options.Namespace`, `GEMAAL_NAMESPACE`)
+forms — of the named app's forms when `Options.App` is set: an exported
+`GEMAAL_RELEASE` of another app is ignored with a warning, a flag-given one
+refused — and an explicit namespace (`Options.Namespace`, `GEMAAL_NAMESPACE`)
 must be the configured test namespace; anything else is refused, because
 `Tenant.Export` would carry it on into every child process and the lane's
 sweeps and tier rule would no longer find it. (Without a configured test
@@ -164,11 +167,13 @@ refuse to sleep.
   (`20060102T150405Z`), at `now + --hold` (default **7 days**). That is
   exactly the object, key and format the engine's ledger reads and its
   own Checkout/Extend write (`pkg/engine/view.go`: `mergeLedger`,
-  `StampKeepUntil`). The hold never shortens a longer one a person set,
-  and is marked `gemaal.io/sleep-hold=true` when it is sleep's own. If the
-  hold cannot be written, nothing is stopped. A later helm upgrade stamps
-  a new release revision and its ledger afresh, which supersedes the
-  hold.
+  `StampKeepUntil`). The hold never shortens a longer one a person set.
+  It is marked with `gemaal.io/sleep-hold=<the keep-until value sleep
+  wrote>`, so a hold is sleep's own only while `keep-until` still equals
+  what the marker names: a value overwritten since (a person's checkout,
+  the engine's own `StampKeepUntil`) leaves a stale marker that is dropped
+  on sight, and the value is never touched. If the hold cannot be written,
+  nothing is stopped.
 - `gemaalctl sleep` selects the lane's Deployments and StatefulSets (by
   `meta.helm.sh/release-name`, else the `app.kubernetes.io/instance`
   label, matched against the lane's three release forms — another
@@ -188,27 +193,41 @@ refuse to sleep.
   reported and the workloads are still handled.
 - `gemaalctl wake` is the inverse, database first: it **removes** the
   `cnpg.io/hibernation` annotation (not "off") and **waits for the
-  Cluster to be Ready** (`kubectl wait --for=condition=Ready`,
-  `Cluster.DBReadyTimeout`, 5 minutes by default) before it restores each
+  Cluster to be Ready** (polled with `kubectl get` every 3 seconds, not
+  `kubectl wait`, which needs `watch`; `Cluster.DBReadyTimeout`, 5 minutes
+  by default; a stale Ready from before the hibernation does not count)
+  before it restores each
   recorded replica count (scale, then drop the record, so an interrupted
   wake is simply run again). If the database does not come back, no
   workload is scaled up. A workload that already runs is left alone and
   only loses its stale record. Wake also replaces sleep's hold with a
-  short one (`--hold`, 14 hours by default, `0` clears it): the engine's
-  clock is the last *helm* activity, which a wake is not, so removing the
-  hold outright would hand a freshly woken lane to the next TTL tick. A
-  hold a person set is left alone, and a wake of a lane that is not asleep
-  writes no hold. A lane install ends a hold of ours explicitly: Helm 4 merges the
+  grace (`--hold`, 14 hours by default, `0` clears it; marker `g` plus the
+  grace's value): the engine's clock is the last *helm* activity, which a
+  wake is not, so removing the hold outright would hand a freshly woken
+  lane to the next TTL tick. A hold a person set is left alone, a wake of a
+  lane that is not asleep writes no hold, and a second wake does not
+  extend a grace. A lane install ends a hold of ours: Helm 4 merges the
   previous revision's Secret labels into the next one, so after a
   successful install the `keep-until` and `sleep-hold` labels are removed
-  from the release's newest Secret when it carries the `sleep-hold` marker
-  (never `--labels keep-until=null`: Helm deletes `null` only on the upgrade
-  path, and a first `upgrade --install` would store the literal, an
-  unparsable value the engine holds forever). A hold a person set is left
-  alone, and a missing Secret or a failed removal is a warning, never a
-  failure. Both holds are capped at 7 days, the
-  engine's own hold maximum. Release Secrets are read as metadata only
-  (a server-side table, never the release payload). The
+  from the release's newest Secret while the marker still names the
+  `keep-until` (a stale marker alone is dropped). Never `--labels
+  keep-until=null`: Helm deletes `null` only on the upgrade path, and a
+  first `upgrade --install` would store the literal, an unparsable value
+  the engine holds forever; removing labels afterwards writes no such
+  value whatever the release history (`helm uninstall --keep-history`
+  included). A missing Secret or a failed removal is a warning, never a
+  failure. Both holds are capped at 7 days, the engine's own hold
+  maximum. Release Secrets are read as metadata only (a server-side
+  table, never the release payload).
+
+  **Why a label and not a claim Lease.** A Lease named
+  `gemaal-claim-<release>` with a 7-day `leaseDurationSeconds` would hold a
+  tenant without a renewal loop, but the engine reads a live claim as "a
+  suite is running": `Decommission` refuses a claimed tenant
+  (`ErrTenantClaimed`), while a keep-until deliberately does not hold an
+  explicit decommission, and the harness's own `ClaimTenant` would refuse
+  to run against a slept lane. The hold is a keep-until, as the engine
+  defines it. The cost is the Secret verbs below. The
   engine reads the label per release with app over infra over db, and
   treats a value that does not parse as a hold. Both verbs are idempotent, act only on
   employee lanes, and need lane mode.
@@ -250,8 +269,11 @@ into a lane, which wakes it): `get` and `list` on `apps` deployments and
 statefulsets; `get` and `patch` on deployments, statefulsets,
 `deployments/scale` and `statefulsets/scale`; `list`, `get` and `patch` on
 `postgresql.cnpg.io` clusters; `get`, `list` and `patch` on the helm
-release secrets of the namespace (the hold); and `system:discovery` for
-the raw group probe. No `create`, `delete`, `update` or `watch`.
+release secrets of the namespace (the hold; the client reads only their
+metadata, but RBAC cannot narrow `list` or a wildcard `patch`, so the
+grant is as wide as the shared namespace's Secrets); and
+`system:discovery` for the raw group probe. No `create`, `delete`,
+`update` or `watch`.
 
 ### Tiers
 

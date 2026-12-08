@@ -173,7 +173,7 @@ func whoamiCommand() *cli.Command {
 				say(w, "namespace: %s  (source: %s)\n", ns, src)
 
 				lane := printLane(ctx, w, opts)
-				say(w, "tier:      %s\n", harness.Tier(ns, lane))
+				say(w, "tier:      %s\n", harness.Tenant{Namespace: ns, Lane: lane}.Tier())
 			}
 
 			if release, src, relErr := harness.ResolveReleaseSource(ctx, opts); relErr != nil {

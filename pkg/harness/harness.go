@@ -447,13 +447,28 @@ func (o Options) personalNamespace() string {
 
 func resolveRelease(o Options, lane string, lanes bool) (release, source string, err error) {
 	if o.Release != "" {
-		return o.Release, SourceOption, o.guardRelease(o.Release, SourceOption, lane, lanes)
+		if err := o.guardRelease(o.Release, SourceOption, lane, lanes); err != nil {
+			return o.Release, SourceOption, err
+		}
+
+		return o.Release, SourceOption, o.guardAppRelease(o.Release, SourceOption, lane, lanes)
 	}
 
 	if r := os.Getenv(EnvRelease); r != "" {
 		src := SourceEnv + " " + EnvRelease
 
-		return r, src, o.guardRelease(r, src, lane, lanes)
+		// An exported GEMAAL_RELEASE names ONE app's release; it must not
+		// carry over to `gemaalctl install --app <other>`. Ignored, loudly,
+		// when it is not this app's: the derived <app>-<lane> is right.
+		if err := o.guardRelease(r, src, lane, lanes); err != nil {
+			return r, src, err
+		}
+
+		if err := o.guardAppRelease(r, src, lane, lanes); err != nil {
+			fmt.Fprintf(os.Stderr, "harness: WARNING: %v; ignoring %s and deriving <app>-<lane>\n", err, EnvRelease)
+		} else {
+			return r, src, nil
+		}
 	}
 
 	// Lane mode: <App>-<lane>. The ring companions derive from it

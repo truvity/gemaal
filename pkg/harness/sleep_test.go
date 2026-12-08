@@ -27,6 +27,8 @@ type fakeKube struct {
 	writes  []string
 	reads   []string
 	failOn  string // a write containing this text fails
+
+	neverReady bool // CNPG Clusters never report Ready
 }
 
 // fakeSecret is a helm release Secret: its name label is the release.
@@ -180,6 +182,33 @@ func (f *fakeKube) list(kinds ...string) string {
 	return string(b)
 }
 
+// pollMark prefixes the timeline entry of a Cluster poll in fakeKube.writes.
+const pollMark = "poll "
+
+// cluster is one CNPG Cluster as `kubectl get -o json` prints it: Ready
+// unless the test says it never comes back (neverReady).
+func (f *fakeKube) cluster(name string) (string, error) {
+	o, ok := f.objs["cluster/"+name]
+	if !ok {
+		return "", fmt.Errorf("fakeKube: no cluster %s", name)
+	}
+
+	f.writes = append(f.writes, pollMark+name) // ordering only: a read between the writes
+
+	item := o.json()
+	status := "True"
+
+	if f.neverReady {
+		status = "False"
+	}
+
+	item["status"] = map[string]any{"conditions": []map[string]string{{"type": "Ready", "status": status}}}
+
+	b, _ := json.Marshal(item)
+
+	return string(b), nil
+}
+
 func (f *fakeKube) Output(_ context.Context, argv ...string) (string, error) {
 	if argv[0] != "kubectl" {
 		return "", fmt.Errorf("fakeKube: unexpected %v", argv)
@@ -202,6 +231,8 @@ func (f *fakeKube) Output(_ context.Context, argv ...string) (string, error) {
 		return f.secretList(strings.Join(argv, " ")), nil
 	case argv[1] == "get" && argv[2] == "deployments,statefulsets":
 		return f.list("Deployment", "StatefulSet"), nil
+	case argv[1] == "get" && argv[2] == "clusters.postgresql.cnpg.io" && argv[3] != "-n":
+		return f.cluster(argv[3])
 	case argv[1] == "get" && argv[2] == "clusters.postgresql.cnpg.io":
 		return f.list("Cluster"), nil
 	}
@@ -213,12 +244,6 @@ func (f *fakeKube) Run(_ context.Context, argv ...string) error {
 	joined := strings.Join(argv, " ")
 	if f.failOn != "" && strings.Contains(joined, f.failOn) {
 		return fmt.Errorf("fakeKube: injected failure on %s", joined)
-	}
-
-	if argv[1] == "wait" {
-		f.writes = append(f.writes, joined)
-
-		return nil
 	}
 
 	if !strings.Contains(joined, "--field-manager=gemaal") {
@@ -582,7 +607,7 @@ func TestSleepWritesAreAllUnderTheGemaalFieldManager(t *testing.T) {
 	require.NotEmpty(t, f.writes)
 
 	for _, w := range f.writes {
-		if !strings.HasPrefix(w, "kubectl wait ") { // read-only: no field to own
+		if !strings.HasPrefix(w, pollMark) { // a read: no field to own
 			assert.Contains(t, w, "--field-manager=gemaal")
 		}
 	}

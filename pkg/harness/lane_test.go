@@ -153,14 +153,14 @@ func TestTierForLaneAndTier(t *testing.T) {
 	assert.Equal(t, TierUnknown, TierForLane(""))
 
 	// A -test namespace names no one: the lane decides.
-	assert.Equal(t, TierEmployee, Tier("acme-shop-customer-test", "emp-jdoe"))
-	assert.Equal(t, TierCI, Tier("acme-shop-customer-test", "ci-123"))
-	assert.Equal(t, TierUnknown, Tier("acme-shop-customer-test", ""))
+	assert.Equal(t, TierEmployee, Tenant{Namespace: "acme-shop-customer-test", Lane: "emp-jdoe"}.Tier())
+	assert.Equal(t, TierCI, Tenant{Namespace: "acme-shop-customer-test", Lane: "ci-123"}.Tier())
+	assert.Equal(t, TierUnknown, Tenant{Namespace: "acme-shop-customer-test", Lane: ""}.Tier())
 
 	// Every other namespace keeps TierForNamespace's answer, lane or not.
-	assert.Equal(t, TierEmployee, Tier("emp-jdoe", ""))
-	assert.Equal(t, TierCI, Tier("ci-myorg-myapp", "emp-jdoe"))
-	assert.Equal(t, TierUnknown, Tier("kube-system", "emp-jdoe"))
+	assert.Equal(t, TierEmployee, Tenant{Namespace: "emp-jdoe", Lane: ""}.Tier())
+	assert.Equal(t, TierCI, Tenant{Namespace: "ci-myorg-myapp", Lane: "emp-jdoe"}.Tier())
+	assert.Equal(t, TierUnknown, Tenant{Namespace: "kube-system", Lane: "emp-jdoe"}.Tier())
 }
 
 func TestValidateTestNamespace(t *testing.T) {
@@ -307,7 +307,7 @@ func TestResolveLaneMode(t *testing.T) {
 		got, err := Resolve(context.Background(), o)
 		require.NoError(t, err)
 		assert.Equal(t, Tenant{Namespace: testNS, Release: "wallet-emp-jdoe", Lane: "emp-jdoe"}, got)
-		assert.Equal(t, TierEmployee, Tier(got.Namespace, got.Lane))
+		assert.Equal(t, TierEmployee, got.Tier())
 	})
 
 	t.Run("CI needs no identity at all", func(t *testing.T) {
@@ -322,7 +322,7 @@ func TestResolveLaneMode(t *testing.T) {
 		})
 		require.NoError(t, err)
 		assert.Equal(t, Tenant{Namespace: testNS, Release: "wallet-ci-5550001", Lane: "ci-5550001"}, got)
-		assert.Equal(t, TierCI, Tier(got.Namespace, got.Lane))
+		assert.Equal(t, TierCI, got.Tier())
 	})
 
 	t.Run("without a test namespace the personal namespace stays", func(t *testing.T) {
@@ -423,7 +423,7 @@ func TestResolveLaneMode(t *testing.T) {
 		require.ErrorContains(t, err, "env GEMAAL_RELEASE")
 
 		// One of the lane's own names is fine, in every ring form.
-		for _, r := range []string{"wallet-emp-jdoe", "wallet-emp-jdoe-infra", "x-wallet-emp-jdoe-db"} {
+		for _, r := range []string{"wallet-emp-jdoe", "wallet-emp-jdoe-infra", "wallet-emp-jdoe-db"} {
 			o = laneOpts()
 			o.Release = r
 
@@ -654,4 +654,36 @@ func TestExecutionIDIsTheLaneInLaneMode(t *testing.T) {
 	assert.Equal(t, "emp-jdoe", Tenant{Release: "wallet-emp-jdoe", Lane: "emp-jdoe"}.ExecutionID(now))
 	assert.Equal(t, "ci-123", Tenant{Release: "wallet-ci-123", Lane: "ci-123"}.ExecutionID(now), "never r<run>-a<n> in lane mode")
 	assert.Equal(t, "r7-a2", Tenant{Release: "wallet"}.ExecutionID(now), "lane mode off: today's id")
+}
+
+func TestValidateLaneRejectsEmpAndCiSegments(t *testing.T) {
+	for _, lane := range []string{"emp-ci-5", "emp-jdoe-ci", "emp-emp-x", "emp-a-emp-b"} {
+		require.Error(t, ValidateLane(lane), lane)
+	}
+
+	for _, lane := range []string{"emp-jdoe", "emp-ci5", "emp-jean-ciro", "ci-5"} {
+		require.NoError(t, ValidateLane(lane), lane)
+	}
+}
+
+func TestAnExportedReleaseOfAnotherAppIsIgnoredInLaneMode(t *testing.T) {
+	t.Setenv(EnvLanes, "true")
+	t.Setenv(EnvLane, "emp-jdoe")
+	t.Setenv(EnvRelease, "wallet-emp-jdoe")
+
+	release, src, err := ResolveReleaseSource(context.Background(), Options{App: "dms"})
+	require.NoError(t, err)
+	assert.Equal(t, "dms-emp-jdoe", release, "GEMAAL_RELEASE of another app does not carry over")
+	assert.Contains(t, src, SourceDerived)
+
+	// Its own release is honoured.
+	t.Setenv(EnvRelease, "dms-emp-jdoe-infra")
+
+	release, _, err = ResolveReleaseSource(context.Background(), Options{App: "dms"})
+	require.NoError(t, err)
+	assert.Equal(t, "dms-emp-jdoe-infra", release)
+
+	// A flag-given release of another app is refused, not ignored.
+	_, _, err = ResolveReleaseSource(context.Background(), Options{App: "dms", Release: "wallet-emp-jdoe"})
+	require.ErrorContains(t, err, `not a release of app "dms"`)
 }
