@@ -12,49 +12,70 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestSleepThenUpgradeRestoresReplicasAgainstRealKind is the proof the
-// unit tests cannot give: against a REAL cluster and the real helm on
-// PATH, a lane that SLEPT (scaled to 0 under the "gemaal" field manager)
-// is brought back by the harness's own install path, whatever helm's
-// apply strategy — client-side three-way merge (Helm 3) or server-side
-// apply (Helm 4, where the field is owned by "gemaal" and the upgrade
-// needs --force-conflicts, which Cluster.ForceConflicts adds).
+// EnvTestHelmOther names the OTHER major of helm than the one on PATH
+// (Helm 3 when PATH has Helm 4 and the reverse), for the one case that
+// needs both: a release installed by one and upgraded by the other.
+// .github/workflows/kind.yaml supplies it.
+const EnvTestHelmOther = "GEMAAL_TEST_HELM_OTHER"
+
+// These tests are the proof the unit tests cannot give: against a REAL
+// cluster and the real helm, a lane that SLEPT (scaled to 0 under the
+// "gemaal" field manager) is brought back by the harness's own install
+// path, whatever helm's apply strategy — client-side three-way merge
+// (Helm 3) or server-side apply (Helm 4, where the field is owned by
+// "gemaal" and the upgrade needs --force-conflicts).
 //
-// SKIPPED unless EnvTestKindKubeconfig names a throwaway cluster's
-// kubeconfig (see kind_integration_test.go for the contract — this test
-// never creates a cluster, and only ever creates and deletes its own
-// scratch namespace).
-func TestSleepThenUpgradeRestoresReplicasAgainstRealKind(t *testing.T) {
+// They run only against a throwaway cluster (EnvTestKindKubeconfig; see
+// kind_integration_test.go: nothing here creates a cluster, and the only
+// objects created or deleted are a scratch namespace's). They SKIP without
+// the variable — and `just test-kind`, the only place they are meant to
+// run for real, refuses a run that skipped. Once the variable is set they
+// never skip: a missing precondition fails.
+
+// laneFixture is one scratch "-test" namespace and a one-Deployment chart
+// whose name makes it a release of lane emp-itest.
+type laneFixture struct {
+	t         *testing.T
+	ctx       context.Context
+	runner    Runner
+	namespace string
+	chart     string
+	release   string
+	lane      string
+	cluster   *Cluster
+}
+
+func newLaneFixture(t *testing.T) *laneFixture {
+	t.Helper()
+
 	kubeconfig := os.Getenv(EnvTestKindKubeconfig)
 	if kubeconfig == "" {
 		t.Skipf("SKIPPED: set %s to a kind cluster's kubeconfig to run this test against it", EnvTestKindKubeconfig)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	t.Cleanup(cancel)
 
-	runner := ExecRunner{}
-	cluster := &Cluster{Kubeconfig: kubeconfig, Runner: runner, HelmTimeout: 2 * time.Minute}
-	cluster.ForceConflicts = cluster.HelmSupportsForceConflicts(ctx)
-	t.Logf("helm force-conflicts: %v", cluster.ForceConflicts)
+	f := &laneFixture{
+		t: t, ctx: ctx, runner: ExecRunner{}, lane: "emp-itest",
+		namespace: fmt.Sprintf("gemaal-lanes-it-%d-test", time.Now().UnixNano()),
+	}
+	f.cluster = &Cluster{Kubeconfig: kubeconfig, Runner: f.runner, HelmTimeout: 3 * time.Minute}
 
-	namespace := fmt.Sprintf("gemaal-lanes-it-%d-test", time.Now().UnixNano())
-	kubectl := func(args ...string) []string { return cluster.kubectlArgs(args...) }
-
-	require.NoError(t, runner.Run(ctx, kubectl("create", "namespace", namespace)...))
+	require.NoError(t, f.runner.Run(ctx, f.kubectl("create", "namespace", f.namespace)...))
 	t.Cleanup(func() {
 		cleanup, done := context.WithTimeout(context.Background(), time.Minute)
 		defer done()
 
-		_ = runner.Run(cleanup, kubectl("delete", "namespace", namespace, "--ignore-not-found", "--wait=false")...)
+		_ = f.runner.Run(cleanup, f.kubectl("delete", "namespace", f.namespace, "--ignore-not-found", "--wait=false")...)
 	})
 
-	chart := filepath.Join(t.TempDir(), "lanechart")
-	require.NoError(t, os.MkdirAll(filepath.Join(chart, "templates"), 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(chart, "Chart.yaml"),
+	f.chart = filepath.Join(t.TempDir(), "lanechart")
+	require.NoError(t, os.MkdirAll(filepath.Join(f.chart, "templates"), 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(f.chart, "Chart.yaml"),
 		[]byte("apiVersion: v2\nname: lanechart\nversion: 0.1.0\n"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(chart, "values.yaml"), []byte("replicas: 2\n"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(chart, "templates", "deploy.yaml"), []byte(`apiVersion: apps/v1
+	require.NoError(t, os.WriteFile(filepath.Join(f.chart, "values.yaml"), []byte("replicas: 2\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(f.chart, "templates", "deploy.yaml"), []byte(`apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ .Release.Name }}
@@ -73,45 +94,141 @@ spec:
           image: registry.k8s.io/pause:3.9
 `), 0o600))
 
-	const lane = "emp-itest"
+	var err error
 
-	release, err := ReleaseName("lanechart", lane)
+	f.release, err = ReleaseName("lanechart", f.lane)
 	require.NoError(t, err)
 
-	replicas := func() string {
-		out, err := runner.Output(ctx, kubectl("get", "deployment", release, "-n", namespace,
-			"-o", "jsonpath={.spec.replicas}")...)
-		require.NoError(t, err)
+	return f
+}
 
-		return strings.TrimSpace(out)
-	}
+func (f *laneFixture) kubectl(args ...string) []string {
+	return (&Cluster{Kubeconfig: f.cluster.Kubeconfig}).kubectlArgs(args...)
+}
 
-	install := func(set string) {
-		require.NoError(t, cluster.Install(ctx, namespace, Install{Release: release, Chart: chart, Set: []string{set}}))
-	}
+func (f *laneFixture) replicas() string {
+	f.t.Helper()
 
-	install("replicas=2")
-	require.Equal(t, "2", replicas())
+	out, err := f.runner.Output(f.ctx, f.kubectl("get", "deployment", f.release, "-n", f.namespace,
+		"-o", "jsonpath={.spec.replicas}")...)
+	require.NoError(f.t, err)
 
-	_, err = cluster.SleepLane(ctx, namespace, lane)
+	return strings.TrimSpace(out)
+}
+
+func (f *laneFixture) annotation(key string) string {
+	f.t.Helper()
+
+	out, err := f.runner.Output(f.ctx, f.kubectl("get", "deployment", f.release, "-n", f.namespace,
+		"-o", `jsonpath={.metadata.annotations.`+strings.ReplaceAll(key, ".", `\.`)+`}`)...)
+	require.NoError(f.t, err)
+
+	return strings.TrimSpace(out)
+}
+
+// install runs Cluster.Install as a lane install of the given replicas.
+func (f *laneFixture) install(c *Cluster, lane string, replicas int) {
+	f.t.Helper()
+
+	require.NoError(f.t, c.Install(f.ctx, f.namespace, Install{
+		Release: f.release, Chart: f.chart, Set: []string{fmt.Sprintf("replicas=%d", replicas)}, Lane: lane,
+	}))
+}
+
+func TestSleepThenUpgradeRestoresReplicasAgainstRealKind(t *testing.T) {
+	f := newLaneFixture(t)
+	c := f.cluster
+
+	major4, err := c.HelmSupportsForceConflicts(f.ctx)
 	require.NoError(t, err)
-	require.Equal(t, "0", replicas(), "sleep scales the lane to zero")
+	t.Logf("helm on PATH supports --force-conflicts (Helm 4+): %v", major4)
 
-	// The upgrade of a NEW version re-asserts the chart's replicas.
-	install("replicas=3")
-	require.Equal(t, "3", replicas(), "helm upgrade restores the replicas a sleep took away")
+	f.install(c, f.lane, 2)
+	require.Equal(t, "2", f.replicas())
+
+	// Sleep: replicas recorded, workload at zero, lane held against the TTL sweep.
+	report, err := c.SleepLane(f.ctx, f.namespace, f.lane)
+	require.NoError(t, err)
+	require.Contains(t, report.Changed, "deployment/"+f.release)
+	require.Equal(t, "0", f.replicas(), "sleep scales the lane to zero")
+	require.Equal(t, "2", f.annotation("gemaal.io/replicas-before-sleep"))
+
+	// The lane install of a NEW version: wakes, then upgrades with the
+	// flag where helm has one, and ends at the chart's replicas.
+	f.install(c, f.lane, 3)
+	require.Equal(t, "3", f.replicas(), "an install into a slept lane restores replicas")
+	require.Empty(t, f.annotation("gemaal.io/replicas-before-sleep"), "the record is dropped")
+
+	// The force flag ALONE (no wake, no lane): a plain upgrade of a slept
+	// release must end at the chart's replicas too — a server-side apply
+	// that does not force fails here with a spec.replicas conflict.
+	_, err = c.SleepLane(f.ctx, f.namespace, f.lane)
+	require.NoError(t, err)
+	require.Equal(t, "0", f.replicas())
+
+	forced := &Cluster{Kubeconfig: c.Kubeconfig, Runner: f.runner, HelmTimeout: c.HelmTimeout, ForceConflicts: major4}
+	f.install(forced, "", 4)
+	require.Equal(t, "4", f.replicas(), "a plain helm upgrade restores the replicas a sleep took away")
 
 	// Wake after the upgrade only clears the stale record.
-	_, err = cluster.WakeLane(ctx, namespace, lane)
+	_, err = c.WakeLane(f.ctx, f.namespace, f.lane)
 	require.NoError(t, err)
-	require.Equal(t, "3", replicas())
+	require.Equal(t, "4", f.replicas())
 
 	// And a plain sleep/wake round trip restores the recorded count.
-	_, err = cluster.SleepLane(ctx, namespace, lane)
+	_, err = c.SleepLane(f.ctx, f.namespace, f.lane)
 	require.NoError(t, err)
-	require.Equal(t, "0", replicas())
+	require.Equal(t, "0", f.replicas())
 
-	_, err = cluster.WakeLane(ctx, namespace, lane)
+	_, err = c.WakeLane(f.ctx, f.namespace, f.lane)
 	require.NoError(t, err)
-	require.Equal(t, "3", replicas())
+	require.Equal(t, "4", f.replicas())
+}
+
+// TestHelm3ThenHelm4ForceConflictsAgainstRealKind is the migration case: a
+// release first installed by Helm 3 (client-side apply) and then upgraded
+// by Helm 4 with --force-conflicts, after a sleep. Needs both majors: the
+// one on PATH and the other named by GEMAAL_TEST_HELM_OTHER — it FAILS,
+// not skips, without it.
+func TestHelm3ThenHelm4ForceConflictsAgainstRealKind(t *testing.T) {
+	f := newLaneFixture(t)
+
+	other := os.Getenv(EnvTestHelmOther)
+	require.NotEmpty(t, other, "%s must name the other major of helm (Helm 3 beside a Helm 4 PATH, or the reverse)", EnvTestHelmOther)
+
+	onPath := f.cluster
+
+	otherCluster := &Cluster{Kubeconfig: onPath.Kubeconfig, Runner: f.runner, HelmTimeout: onPath.HelmTimeout, HelmBinary: other}
+
+	pathIs4, err := onPath.HelmSupportsForceConflicts(f.ctx)
+	require.NoError(t, err)
+
+	otherIs4, err := otherCluster.HelmSupportsForceConflicts(f.ctx)
+	require.NoError(t, err)
+	require.NotEqual(t, pathIs4, otherIs4, "the two helms must be different majors")
+
+	helm3, helm4 := onPath, otherCluster
+	if pathIs4 {
+		helm3, helm4 = otherCluster, onPath
+	}
+
+	// Installed by Helm 3 ...
+	f.install(helm3, "", 2)
+	require.Equal(t, "2", f.replicas())
+
+	// ... slept (the field now belongs to the gemaal manager) ...
+	_, err = helm4.SleepLane(f.ctx, f.namespace, f.lane)
+	require.NoError(t, err)
+	require.Equal(t, "0", f.replicas())
+
+	// ... and upgraded by Helm 4 as a lane install, which forces conflicts.
+	f.install(helm4, f.lane, 3)
+	require.Equal(t, "3", f.replicas(), "Helm 4 takes spec.replicas back from a release Helm 3 installed")
+
+	// Once more, now that Helm 4 owns the release.
+	_, err = helm4.SleepLane(f.ctx, f.namespace, f.lane)
+	require.NoError(t, err)
+
+	f.install(helm4, f.lane, 5)
+	require.Equal(t, "5", f.replicas())
 }

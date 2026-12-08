@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -139,15 +138,26 @@ type Cluster struct {
 	// when zero.
 	ForwardReadyTimeout time.Duration
 
-	// ForceConflicts adds helm's --force-conflicts to every install
-	// (Helm 4 only: the flag does not exist in Helm 3). Helm 4 applies
-	// manifests server-side, so a field another manager has since
-	// written — spec.replicas, after sleep scaled a lane to 0 under
-	// the "gemaal" field manager — is a conflict and the upgrade fails
-	// instead of restoring it; with the flag helm takes the field back.
-	// Set it from HelmSupportsForceConflicts; gemaalctl does so in lane
-	// mode.
+	// ForceConflicts adds helm's --force-conflicts to EVERY install
+	// (Helm 4 only). Normally unset: an install of an employee lane
+	// (Install.Lane) forces conflicts by itself, see lane_install.go.
 	ForceConflicts bool
+
+	// HelmBinary is the helm executable; "helm" on PATH when empty.
+	HelmBinary string
+
+	// DBReadyTimeout bounds how long wake waits for a resumed CNPG
+	// Cluster to be Ready; DefaultDBReadyTimeout when zero.
+	DBReadyTimeout time.Duration
+
+	// SleepHold is how long SleepLane holds a lane against the TTL sweep
+	// (keep-until); DefaultSleepHold when zero. WakeHold is the hold WakeLane
+	// leaves in its place: DefaultWakeHold when zero, none when negative.
+	SleepHold time.Duration
+	WakeHold  time.Duration
+
+	helmProbe helmProbe
+	clock     func() time.Time
 
 	// forwardStart starts a kind tier port-forward's subprocess;
 	// execForwardStart (a real kubectl) when nil. Tests script this
@@ -196,7 +206,7 @@ func (c *Cluster) labelDomain() string {
 
 // helmArgs builds a helm invocation with the cluster's global flags.
 func (c *Cluster) helmArgs(args ...string) []string {
-	argv := append([]string{"helm"}, args...)
+	argv := append([]string{c.helmBinary()}, args...)
 
 	if c.Kubecontext != "" {
 		argv = append(argv, "--kube-context", c.Kubecontext)
@@ -246,6 +256,15 @@ type Install struct {
 
 	// Labels is the ledger stamp for this release.
 	Labels Labels
+
+	// Lane is the lane (lane mode) this release belongs to: Tenant.Lane.
+	// When set, Install wakes a sleeping employee lane first, forces
+	// helm's conflicts on Helm 4 for one, and stamps the ledger
+	// execution-id with the lane (lane_install.go).
+	Lane string
+
+	// laneReady marks a lane the caller (InstallPair) already prepared.
+	laneReady bool
 }
 
 // Install runs `helm upgrade --install --wait` with the ledger labels
@@ -253,6 +272,11 @@ type Install struct {
 // first — failing here beats failing inside helm.
 func (c *Cluster) Install(ctx context.Context, namespace string, in Install) error {
 	if err := validName(in.Release, "release", MaxReleaseLen); err != nil {
+		return err
+	}
+
+	in, err := c.prepareLaneInstall(ctx, namespace, in)
+	if err != nil {
 		return err
 	}
 
@@ -268,7 +292,7 @@ func (c *Cluster) Install(ctx context.Context, namespace string, in Install) err
 		argv = append(argv, "--version", in.Version)
 	}
 
-	if c.ForceConflicts {
+	if c.forceConflicts(ctx, namespace, in.Lane) {
 		argv = append(argv, "--force-conflicts")
 	}
 
@@ -285,24 +309,6 @@ func (c *Cluster) Install(ctx context.Context, namespace string, in Install) err
 	}
 
 	return c.runner().Run(ctx, argv...)
-}
-
-// HelmSupportsForceConflicts reports whether the helm on PATH is Helm 4
-// or newer, the versions that have --force-conflicts (and server-side
-// apply to conflict in). Any failure to tell reads as "no": an older
-// helm applies client-side with a three-way merge that re-asserts
-// chart-set fields on its own, so omitting the flag is the safe error.
-func (c *Cluster) HelmSupportsForceConflicts(ctx context.Context) bool {
-	out, err := c.runner().Output(ctx, "helm", "version", "--template", "{{.Version}}")
-	if err != nil {
-		return false
-	}
-
-	major, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimSpace(out), "v"), ".")
-
-	n, err := strconv.Atoi(major)
-
-	return err == nil && n >= 4
 }
 
 // Uninstall removes one release, waiting for its resources to go. A
@@ -385,6 +391,11 @@ func (c *Cluster) InstallPair(ctx context.Context, tenant Tenant, p Pair) error 
 	}
 
 	installs = append(installs, Install{Release: tenant.Release, Chart: p.AppChart, ValuesFiles: p.ValuesFiles, Set: p.Set, Version: p.Version, Labels: p.Labels})
+
+	// Lane mode: wake once for the whole ring, and stamp every member.
+	if err := c.prepareLanePair(ctx, tenant, installs); err != nil {
+		return err
+	}
 
 	for i := range installs {
 		if err := c.Install(ctx, tenant.Namespace, installs[i]); err != nil {

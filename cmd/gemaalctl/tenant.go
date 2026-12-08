@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/urfave/cli/v3"
@@ -49,14 +48,12 @@ func tenantFlags() []cli.Flag {
 		&cli.StringFlag{
 			Name:    "namespace",
 			Aliases: []string{"n"},
-			Usage:   "target namespace (skips identity resolution)",
-			Sources: cli.EnvVars(harness.EnvNamespace),
+			Usage:   "target namespace (skips identity resolution; env GEMAAL_NAMESPACE, read by the resolver)",
 		},
 		&cli.StringFlag{
 			Name:    "release",
 			Aliases: []string{"r"},
-			Usage:   "release name — the other half of the tenant identity",
-			Sources: cli.EnvVars(harness.EnvRelease),
+			Usage:   "release name — the other half of the tenant identity (env GEMAAL_RELEASE, read by the resolver)",
 		},
 		&cli.StringFlag{
 			Name:    "app",
@@ -71,18 +68,15 @@ func tenantFlags() []cli.Flag {
 		&cli.BoolFlag{
 			Name: "lanes",
 			Usage: "lane mode: release <app>-<lane>, and the shared test namespace when one is configured " +
-				"(gemaal.yaml lanes; GEMAAL_LANES=false turns it off for one run)",
-			Sources: cli.EnvVars(harness.EnvLanes),
+				"(gemaal.yaml lanes, env GEMAAL_LANES; --lanes=false switches a committed lanes: true off for one run)",
 		},
 		&cli.StringFlag{
-			Name:    "lane",
-			Usage:   "the lane (emp-<slug> or ci-<run id>); default: CI run id, else the identity's emp-<slug>",
-			Sources: cli.EnvVars(harness.EnvLane),
+			Name:  "lane",
+			Usage: "the lane (emp-<slug> or ci-<run id>); default: CI run id, else the identity's emp-<slug> (env GEMAAL_LANE)",
 		},
 		&cli.StringFlag{
-			Name:    "test-namespace",
-			Usage:   "the installation's shared <vendor>-<project>-<customer>-test namespace (lane mode only)",
-			Sources: cli.EnvVars(harness.EnvTestNamespace),
+			Name:  "test-namespace",
+			Usage: "the installation's shared <vendor>-<project>-<customer>-test namespace (lane mode only; env GEMAAL_TEST_NAMESPACE)",
 		},
 		&cli.StringFlag{
 			Name:    "config",
@@ -104,6 +98,16 @@ func tenantOptions(cmd *cli.Command) (harness.Options, *gemaalcfg.Config, error)
 		return harness.Options{}, nil, err
 	}
 
+	// --lanes only overrides when given: absent, GEMAAL_LANES and then
+	// gemaal.yaml decide, and --lanes=false can switch a committed
+	// lanes: true off.
+	var lanes *bool
+
+	if cmd.IsSet("lanes") {
+		v := cmd.Bool("lanes")
+		lanes = &v
+	}
+
 	return harness.Options{
 		Kubecontext:       cmd.String("kubecontext"),
 		Kubeconfig:        cmd.String("kubeconfig"),
@@ -111,7 +115,7 @@ func tenantOptions(cmd *cli.Command) (harness.Options, *gemaalcfg.Config, error)
 		Release:           cmd.String("release"),
 		App:               cmd.String("app"),
 		PersonalNamespace: cmd.String("personal-namespace"),
-		Lanes:             cmd.Bool("lanes"),
+		Lanes:             lanes,
 		Lane:              cmd.String("lane"),
 		TestNamespace:     cmd.String("test-namespace"),
 		Config:            cfg,
@@ -163,19 +167,19 @@ func whoamiCommand() *cli.Command {
 
 			if resErr != nil && !overridden {
 				say(w, "namespace: (unresolved: no identity evidence — see above)\n")
-			} else if ns, nsErr := harness.ResolveNamespace(ctx, opts); nsErr != nil {
+			} else if ns, src, nsErr := harness.ResolveNamespaceSource(ctx, opts); nsErr != nil {
 				say(w, "namespace: (unresolved: %v)\n", nsErr)
 			} else {
-				say(w, "namespace: %s\n", ns)
+				say(w, "namespace: %s  (source: %s)\n", ns, src)
 
 				lane := printLane(ctx, w, opts)
 				say(w, "tier:      %s\n", harness.Tier(ns, lane))
 			}
 
-			if release, relErr := harness.ResolveReleaseContext(ctx, opts); relErr != nil {
+			if release, src, relErr := harness.ResolveReleaseSource(ctx, opts); relErr != nil {
 				say(w, "release:   (unresolved: %v)\n", relErr)
 			} else {
-				say(w, "release:   %s\n", release)
+				say(w, "release:   %s  (source: %s)\n", release, src)
 			}
 
 			return nil
@@ -187,25 +191,18 @@ func whoamiCommand() *cli.Command {
 // lane mode is off or the lane is unresolved — whoami reports, it does not
 // fail).
 func printLane(ctx context.Context, w io.Writer, opts harness.Options) string {
-	on, err := opts.LanesEnabled()
-	if err != nil {
-		say(w, "lane:      (%v)\n", err)
-
+	if !opts.LanesEnabled() {
 		return ""
 	}
 
-	if !on {
-		return ""
-	}
-
-	lane, err := harness.ResolveLane(ctx, opts)
+	lane, src, err := harness.ResolveLaneSource(ctx, opts)
 	if err != nil {
 		say(w, "lane:      (unresolved: %v)\n", err)
 
 		return ""
 	}
 
-	say(w, "lane:      %s\n", lane)
+	say(w, "lane:      %s  (source: %s)\n", lane, src)
 
 	return lane
 }
@@ -313,7 +310,7 @@ func installCommand() *cli.Command {
 				}
 			}
 
-			labels, err := installLabels(cmd)
+			labels, err := installLabels(cmd, tenant)
 			if err != nil {
 				return err
 			}
@@ -336,10 +333,6 @@ func installCommand() *cli.Command {
 
 			cluster := &harness.Cluster{Kubecontext: opts.Kubecontext, Kubeconfig: opts.Kubeconfig, Runner: runner}
 
-			if tenant.Lane != "" {
-				prepareLaneInstall(ctx, cmd, cluster, tenant)
-			}
-
 			infra, db := cmd.String("infra-chart"), cmd.String("db-chart")
 
 			if infra != "" || db != "" {
@@ -356,6 +349,7 @@ func installCommand() *cli.Command {
 				})
 			} else {
 				err = cluster.Install(ctx, tenant.Namespace, harness.Install{
+					Lane:        tenant.Lane,
 					Release:     tenant.Release,
 					Chart:       cmd.String("chart"),
 					ValuesFiles: values,
@@ -375,43 +369,18 @@ func installCommand() *cli.Command {
 	}
 }
 
-// prepareLaneInstall readies a lane for an install into it: a sleeping
-// employee lane is woken first — its database must be up for the
-// release's migrations, and its workloads re-run the new version rather
-// than being left at zero — and helm is told to force the replicas it
-// owns back (Helm 4 server-side apply would otherwise conflict with the
-// "gemaal" field manager that scaled them). CI lanes never sleep, so
-// they skip the wake. A wake that cannot be attempted (RBAC, say) is a
-// warning, not a failure: the helm upgrade is what the caller asked for.
-func prepareLaneInstall(ctx context.Context, cmd *cli.Command, cluster *harness.Cluster, tenant harness.Tenant) {
-	cluster.ForceConflicts = cluster.HelmSupportsForceConflicts(ctx)
-
-	if harness.TierForLane(tenant.Lane) != harness.TierEmployee {
-		return
-	}
-
-	report, err := cluster.WakeLane(ctx, tenant.Namespace, tenant.Lane)
-	if err != nil {
-		say(cmd.Root().ErrWriter, "warning: waking lane %s before the install: %v\n", tenant.Lane, err)
-
-		return
-	}
-
-	if len(report.Changed) > 0 {
-		say(cmd.Root().Writer, "woke lane %s: %s\n", tenant.Lane, strings.Join(report.Changed, " "))
-	}
-}
-
 // installLabels assembles the ledger stamp from the flags, deriving the
-// execution id when the caller does not name one.
-func installLabels(cmd *cli.Command) (harness.Labels, error) {
+// execution id when the caller does not name one: the lane in lane mode,
+// where it is the lane exactly, else the CI run coordinates or a
+// timestamp.
+func installLabels(cmd *cli.Command, tenant harness.Tenant) (harness.Labels, error) {
 	labels := harness.Labels{
 		TTL:         cmd.String("ttl"),
 		ExecutionID: cmd.String("execution-id"),
 	}
 
 	if labels.ExecutionID == "" {
-		labels.ExecutionID = harness.DefaultExecutionID(time.Now())
+		labels.ExecutionID = tenant.ExecutionID(time.Now())
 	}
 
 	if ku := cmd.String("keep-until"); ku != "" {
@@ -536,35 +505,55 @@ func uninstallCommand() *cli.Command {
 	}
 }
 
-// sleepCommand and wakeCommand are the lane's idle switch: sleep scales
-// the lane's workloads to zero (replicas recorded) and hibernates its
-// CloudNativePG Clusters; wake undoes exactly that. Both are idempotent
-// and touch only the resolved lane's releases in the resolved namespace.
+// sleepCommand and wakeCommand are the lane's idle switch: sleep holds the
+// lane against the TTL sweep (keep-until), scales its workloads to zero
+// (replicas recorded) and hibernates its CloudNativePG Clusters; wake
+// resumes the database, waits for it, and restores exactly that. Both are
+// idempotent, act only on employee lanes in lane mode, and touch only the
+// resolved lane's releases in the resolved namespace.
 func sleepCommand() *cli.Command {
 	return laneCommand("sleep",
-		"put the lane to sleep: scale its workloads to 0 (replicas recorded in the replicas-before-sleep annotation) "+
-			"and hibernate its CloudNativePG Clusters; nothing is deleted",
-		"slept", (*harness.Cluster).SleepLane)
+		"put the lane to sleep: hold it against the TTL sweep (keep-until), scale its workloads to 0 "+
+			"(replicas recorded in the replicas-before-sleep annotation) and hibernate its CloudNativePG Clusters; "+
+			"nothing is deleted",
+		"slept", harness.DefaultSleepHold, "how long to hold the slept lane against the TTL sweep (keep-until now+hold)",
+		func(c *harness.Cluster, hold time.Duration) { c.SleepHold = hold },
+		(*harness.Cluster).SleepLane)
 }
 
 func wakeCommand() *cli.Command {
 	return laneCommand("wake",
-		"wake the lane: resume its CloudNativePG Clusters and restore its workloads' recorded replicas",
-		"woke", (*harness.Cluster).WakeLane)
+		"wake the lane: resume its CloudNativePG Clusters and wait for them, restore its workloads' recorded replicas, "+
+			"and replace the sleep hold with a short one",
+		"woke", harness.DefaultWakeHold, "how long the woken lane stays held (keep-until now+hold); 0 clears the hold",
+		func(c *harness.Cluster, hold time.Duration) {
+			if hold == 0 {
+				hold = -1 // Cluster.WakeHold: negative clears
+			}
+
+			c.WakeHold = hold
+		},
+		(*harness.Cluster).WakeLane)
 }
 
 func laneCommand(
 	name, usage, verb string,
+	defaultHold time.Duration, holdUsage string,
+	setHold func(*harness.Cluster, time.Duration),
 	op func(*harness.Cluster, context.Context, string, string) (harness.LaneReport, error),
 ) *cli.Command {
 	return &cli.Command{
 		Name:  name,
 		Usage: usage,
-		Flags: tenantFlags(),
+		Flags: append(tenantFlags(), &cli.DurationFlag{Name: "hold", Usage: holdUsage, Value: defaultHold}),
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			opts, _, err := tenantOptions(cmd)
 			if err != nil {
 				return err
+			}
+
+			if !opts.LanesEnabled() {
+				return fmt.Errorf("%s acts on a lane: switch lane mode on (lanes: true in gemaal.yaml, --lanes, or GEMAAL_LANES=true)", name)
 			}
 
 			namespace, lane, err := harness.ResolveLaneNamespace(ctx, opts)
@@ -573,6 +562,13 @@ func laneCommand(
 			}
 
 			cluster := &harness.Cluster{Kubecontext: opts.Kubecontext, Kubeconfig: opts.Kubeconfig, Runner: newRunner()}
+
+			hold := cmd.Duration("hold")
+			if hold < 0 {
+				return fmt.Errorf("--hold %s: must not be negative", hold)
+			}
+
+			setHold(cluster, hold)
 
 			report, err := op(cluster, ctx, namespace, lane)
 

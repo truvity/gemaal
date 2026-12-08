@@ -46,6 +46,10 @@ const (
 	// namespace. gemaal.yaml's lanes key is the committed form.
 	EnvLanes = "GEMAAL_LANES"
 
+	// EnvLanesOverride ("true"/"1") lets an explicit release or
+	// namespace that disagrees with the lane stand, with a warning.
+	EnvLanesOverride = "GEMAAL_LANES_OVERRIDE"
+
 	// EnvTestNamespace overrides gemaal.yaml's testNamespace.
 	EnvTestNamespace = "GEMAAL_TEST_NAMESPACE"
 

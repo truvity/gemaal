@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -29,7 +30,11 @@ func TestValidateLane(t *testing.T) {
 		{"emp-JDoe", "RFC1123"},     // uppercase
 		{"emp-jdoe-", "RFC1123"},    // trailing dash
 		{"emp-" + strings.Repeat("a", 60), "over the 63-character bound"},
-		{"emp-" + strings.Repeat("a", 45), "no room left for a component"}, // 49: fits a label, not a release ring
+		{"emp-" + strings.Repeat("a", 36), "no room left for a component"}, // 40: fits a release, not a CNPG Cluster name
+		{"emp-abcde-db", "may not end in -db or -infra"},
+		{"emp-abcde-infra", "may not end in -db or -infra"},
+		{"emp-db", "may not end in -db or -infra"},
+		{"emp-dbx", ""},
 	}
 
 	for _, tt := range tests {
@@ -48,15 +53,15 @@ func TestValidateLane(t *testing.T) {
 }
 
 func TestValidateLaneLongestLaneStillFitsARing(t *testing.T) {
-	// 45 characters is the longest lane: a one-letter component's
-	// "-infra" companion is then exactly Helm's 53.
-	lane := "emp-" + strings.Repeat("a", 41)
-	require.Len(t, lane, 45)
+	// 39 characters is the longest lane: a one-letter component's
+	// "<c>-<lane>-infra-pg" CNPG Cluster is then exactly CloudNativePG's 50.
+	lane := "emp-" + strings.Repeat("a", 35)
+	require.Len(t, lane, 39)
 	require.NoError(t, ValidateLane(lane))
 
 	infra, err := InfraReleaseName("c", lane)
 	require.NoError(t, err)
-	assert.Len(t, infra, MaxReleaseLen)
+	assert.Len(t, infra+"-pg", MaxCNPGClusterName)
 }
 
 func TestReleaseNames(t *testing.T) {
@@ -97,15 +102,22 @@ func TestReleaseNameRejects(t *testing.T) {
 	_, err = ReleaseName("wallet", "jdoe")
 	require.ErrorContains(t, err, "lane")
 
-	// The ring must fit: a component that fits as "<c>-<lane>" but whose
-	// "-infra" companion is over 53 is refused up front, not by helm
-	// half way through the ring.
-	component := strings.Repeat("a", 53-len("-emp-jdoe")-len("-infra")+1)
-	_, err = ReleaseName(component, "emp-jdoe")
-	require.ErrorContains(t, err, "53-character bound")
+	_, err = ReleaseName("1wallet", "emp-jdoe")
+	require.ErrorContains(t, err, "must start with a letter")
 
-	_, err = ReleaseName(component[:len(component)-1], "emp-jdoe")
+	// The lane's CNPG Clusters must fit CloudNativePG's 50 characters
+	// ("<release>-infra-pg", the longest), which is tighter than Helm's
+	// 53 for the release: "<component>-emp-jdoe-infra-pg" = c + 18.
+	longest := strings.Repeat("a", MaxCNPGClusterName-len("-emp-jdoe-infra-pg"))
+	_, err = ReleaseName(longest, "emp-jdoe")
 	require.NoError(t, err)
+
+	_, err = ReleaseName(longest+"a", "emp-jdoe")
+	require.ErrorContains(t, err, "CloudNativePG's 50-character bound")
+
+	// ... and Helm's own bound still applies for a ring member.
+	_, err = ReleaseName(strings.Repeat("a", 60), "emp-jdoe")
+	require.Error(t, err)
 }
 
 func TestReleaseInLane(t *testing.T) {
@@ -243,10 +255,24 @@ func TestResolveLaneLadder(t *testing.T) {
 	}
 }
 
+func ptr[T any](v T) *T { return &v }
+
+func identityChain() identity.Chain {
+	c, _ := jdoe()
+
+	return c
+}
+
+func identityResolver() identity.Resolver {
+	_, r := jdoe()
+
+	return r
+}
+
 func laneOpts() Options {
 	chain, resolver := jdoe()
 
-	return Options{Lanes: true, App: "wallet", Chain: chain, Resolver: resolver}
+	return Options{Lanes: ptr(true), App: "wallet", Chain: chain, Resolver: resolver}
 }
 
 func TestResolveLaneModeOffChangesNothing(t *testing.T) {
@@ -291,7 +317,7 @@ func TestResolveLaneMode(t *testing.T) {
 		t.Setenv(EnvCIRunAttempt, "2")
 
 		got, err := Resolve(context.Background(), Options{
-			Lanes: true, App: "wallet", Chain: identity.Chain{explodingDriver{}},
+			Lanes: ptr(true), App: "wallet", Chain: identity.Chain{explodingDriver{}},
 			Config: &gemaalcfg.Config{TestNamespace: testNS},
 		})
 		require.NoError(t, err)
@@ -311,7 +337,7 @@ func TestResolveLaneMode(t *testing.T) {
 		clearTenantEnv(t)
 
 		o := laneOpts()
-		o.Lanes = false
+		o.Lanes = nil
 		o.Config = &gemaalcfg.Config{Lanes: true, TestNamespace: testNS}
 
 		got, err := Resolve(context.Background(), o)
@@ -325,7 +351,7 @@ func TestResolveLaneMode(t *testing.T) {
 		t.Setenv(EnvLanes, "true")
 
 		o := laneOpts()
-		o.Lanes = false
+		o.Lanes = nil
 
 		got, err := Resolve(context.Background(), o)
 		require.NoError(t, err)
@@ -340,15 +366,36 @@ func TestResolveLaneMode(t *testing.T) {
 		assert.Equal(t, "wallet", got.Release, "GEMAAL_LANES=false is the per-run way back to today's names")
 	})
 
-	t.Run("a garbled switch is refused, not read as off", func(t *testing.T) {
+	t.Run("a garbled switch warns and falls back to the committed config", func(t *testing.T) {
 		clearTenantEnv(t)
 		t.Setenv(EnvLanes, "yes please")
 
-		o := laneOpts()
-		o.Lanes = false
+		// A repo that never opted in is not broken by it ...
+		got, err := Resolve(context.Background(), Options{App: "wallet", Chain: identityChain(), Resolver: identityResolver()})
+		require.NoError(t, err)
+		assert.Equal(t, "wallet", got.Release)
 
-		_, err := Resolve(context.Background(), o)
-		require.ErrorContains(t, err, EnvLanes)
+		// ... and one that did keeps its committed answer.
+		o := laneOpts()
+		o.Lanes = nil
+		o.Config = &gemaalcfg.Config{Lanes: true}
+
+		got, err = Resolve(context.Background(), o)
+		require.NoError(t, err)
+		assert.Equal(t, "wallet-emp-jdoe", got.Release)
+	})
+
+	t.Run("an explicit switch beats the environment and the file", func(t *testing.T) {
+		clearTenantEnv(t)
+		t.Setenv(EnvLanes, "true")
+
+		o := laneOpts()
+		o.Lanes = ptr(false)
+		o.Config = &gemaalcfg.Config{Lanes: true}
+
+		got, err := Resolve(context.Background(), o)
+		require.NoError(t, err)
+		assert.Equal(t, "wallet", got.Release, "--lanes=false switches a committed lanes: true off")
 	})
 
 	t.Run("the test namespace comes from the environment", func(t *testing.T) {
@@ -360,8 +407,79 @@ func TestResolveLaneMode(t *testing.T) {
 		assert.Equal(t, "env-shop-customer-test", got.Namespace)
 	})
 
-	t.Run("explicit namespace and release still win", func(t *testing.T) {
+	t.Run("an explicit release that is not the lane's is refused", func(t *testing.T) {
 		clearTenantEnv(t)
+
+		o := laneOpts()
+		o.Release = "custom"
+
+		_, err := Resolve(context.Background(), o)
+		require.ErrorContains(t, err, `release "custom" (flag) is not a release of lane "emp-jdoe"`)
+
+		clearTenantEnv(t)
+		t.Setenv(EnvRelease, "wallet-emp-jane")
+
+		_, err = Resolve(context.Background(), laneOpts())
+		require.ErrorContains(t, err, "env GEMAAL_RELEASE")
+
+		// One of the lane's own names is fine, in every ring form.
+		for _, r := range []string{"wallet-emp-jdoe", "wallet-emp-jdoe-infra", "x-wallet-emp-jdoe-db"} {
+			o = laneOpts()
+			o.Release = r
+
+			got, err := Resolve(context.Background(), o)
+			require.NoError(t, err, r)
+			assert.Equal(t, r, got.Release)
+		}
+	})
+
+	t.Run("an explicit namespace that is not the test namespace is refused", func(t *testing.T) {
+		clearTenantEnv(t)
+
+		o := laneOpts()
+		o.TestNamespace = testNS
+		o.Namespace = "from-options"
+
+		_, err := Resolve(context.Background(), o)
+		require.ErrorContains(t, err, `namespace "from-options" (flag) is not the installation's test namespace`)
+
+		clearTenantEnv(t)
+		t.Setenv(EnvNamespace, "from-env")
+
+		o = laneOpts()
+		o.TestNamespace = testNS
+
+		_, err = Resolve(context.Background(), o)
+		require.ErrorContains(t, err, "env GEMAAL_NAMESPACE")
+
+		// The test namespace itself is what a child process re-reads from
+		// the exported env, and passes.
+		clearTenantEnv(t)
+		t.Setenv(EnvNamespace, testNS)
+		t.Setenv(EnvRelease, "wallet-emp-jdoe")
+
+		o = laneOpts()
+		o.TestNamespace = testNS
+
+		got, err := Resolve(context.Background(), o)
+		require.NoError(t, err)
+		assert.Equal(t, Tenant{Namespace: testNS, Release: "wallet-emp-jdoe", Lane: "emp-jdoe"}, got)
+	})
+
+	t.Run("without a test namespace an explicit namespace stands", func(t *testing.T) {
+		clearTenantEnv(t)
+
+		o := laneOpts()
+		o.Namespace = "kind-fixed"
+
+		got, err := Resolve(context.Background(), o)
+		require.NoError(t, err)
+		assert.Equal(t, "kind-fixed", got.Namespace)
+	})
+
+	t.Run("the override is loud but lets an off-lane value stand", func(t *testing.T) {
+		clearTenantEnv(t)
+		t.Setenv(EnvLanesOverride, "true")
 
 		o := laneOpts()
 		o.TestNamespace = testNS
@@ -373,15 +491,11 @@ func TestResolveLaneMode(t *testing.T) {
 		assert.Equal(t, Tenant{Namespace: "from-options", Release: "custom", Lane: "emp-jdoe"}, got)
 
 		clearTenantEnv(t)
-		t.Setenv(EnvNamespace, "from-env")
-		t.Setenv(EnvRelease, "from-env-release")
 
-		o = laneOpts()
-		o.TestNamespace = testNS
+		o.AllowOverrides = true
 
-		got, err = Resolve(context.Background(), o)
+		_, err = Resolve(context.Background(), o)
 		require.NoError(t, err)
-		assert.Equal(t, Tenant{Namespace: "from-env", Release: "from-env-release", Lane: "emp-jdoe"}, got)
 	})
 
 	t.Run("an explicit lane wins", func(t *testing.T) {
@@ -451,18 +565,18 @@ func TestResolveReleaseLaneForms(t *testing.T) {
 	t.Setenv(EnvCIRunID, "77")
 
 	// Known without identity: the context-free form resolves.
-	got, err := ResolveRelease(Options{Lanes: true, App: "wallet"})
+	got, err := ResolveRelease(Options{Lanes: ptr(true), App: "wallet"})
 	require.NoError(t, err)
 	assert.Equal(t, "wallet-ci-77", got)
 
 	// Needs identity: the context-free form says so instead of guessing.
 	clearTenantEnv(t)
 
-	_, err = ResolveRelease(Options{Lanes: true, App: "wallet"})
+	_, err = ResolveRelease(Options{Lanes: ptr(true), App: "wallet"})
 	require.ErrorContains(t, err, "ResolveReleaseContext")
 
 	chain, resolver := jdoe()
-	got, err = ResolveReleaseContext(context.Background(), Options{Lanes: true, App: "wallet", Chain: chain, Resolver: resolver})
+	got, err = ResolveReleaseContext(context.Background(), Options{Lanes: ptr(true), App: "wallet", Chain: chain, Resolver: resolver})
 	require.NoError(t, err)
 	assert.Equal(t, "wallet-emp-jdoe", got)
 
@@ -492,4 +606,52 @@ func TestTenantEnvExportsTheLane(t *testing.T) {
 
 	env = Tenant{Namespace: "ns", Release: "r"}.Env("")
 	assert.NotContains(t, strings.Join(env, " "), EnvLane)
+}
+
+func TestResolveReportsWhereEachHalfCameFrom(t *testing.T) {
+	clearTenantEnv(t)
+	t.Setenv(EnvLane, "emp-jdoe")
+	t.Setenv(EnvRelease, "wallet-emp-jdoe")
+
+	o := laneOpts()
+	o.Namespace = "from-options"
+
+	_, src, err := ResolveWithSources(context.Background(), o)
+	require.NoError(t, err)
+	assert.Equal(t, Sources{Namespace: "flag", Release: "env GEMAAL_RELEASE", Lane: "env GEMAAL_LANE"}, src)
+
+	clearTenantEnv(t)
+
+	o = laneOpts()
+	o.Config = &gemaalcfg.Config{TestNamespace: "acme-shop-customer-test"}
+
+	_, src, err = ResolveWithSources(context.Background(), o)
+	require.NoError(t, err)
+	assert.Equal(t, "config testNamespace", src.Namespace)
+	assert.Equal(t, "derived: <app>-<lane>", src.Release)
+	assert.Equal(t, "derived: identity slug", src.Lane)
+
+	t.Setenv(EnvCIRunID, "99")
+
+	_, src, err = ResolveWithSources(context.Background(), o)
+	require.NoError(t, err)
+	assert.Contains(t, src.Lane, "derived: CI run id")
+}
+
+func TestTenantTierReadsTheLaneOnlyInLaneMode(t *testing.T) {
+	assert.Equal(t, TierEmployee, Tenant{Namespace: "acme-shop-customer-test", Lane: "emp-jdoe"}.Tier())
+	assert.Equal(t, TierUnknown, Tenant{Namespace: "acme-shop-customer-test"}.Tier(), "no lane, no lane mode: the name rule alone")
+	assert.Equal(t, TierEmployee, Tenant{Namespace: "emp-jdoe"}.Tier())
+}
+
+func TestExecutionIDIsTheLaneInLaneMode(t *testing.T) {
+	clearTenantEnv(t)
+	t.Setenv(EnvCIRunNumber, "7")
+	t.Setenv(EnvCIRunAttempt, "2")
+
+	now := time.Unix(0, 0)
+
+	assert.Equal(t, "emp-jdoe", Tenant{Release: "wallet-emp-jdoe", Lane: "emp-jdoe"}.ExecutionID(now))
+	assert.Equal(t, "ci-123", Tenant{Release: "wallet-ci-123", Lane: "ci-123"}.ExecutionID(now), "never r<run>-a<n> in lane mode")
+	assert.Equal(t, "r7-a2", Tenant{Release: "wallet"}.ExecutionID(now), "lane mode off: today's id")
 }
