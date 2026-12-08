@@ -116,7 +116,7 @@ func TestWakeReplacesTheSleepHoldWithAShortOne(t *testing.T) {
 	for _, rel := range []string{"wallet-emp-jdoe", "wallet-emp-jdoe-infra", "wallet-emp-jdoe-db"} {
 		sec := f.newest(rel)
 		assert.Equal(t, stamp(14*time.Hour), sec.labels[keepKey], rel+": the engine's clock is helm activity, not wake")
-		assert.NotContains(t, sec.labels, markKey, rel)
+		assert.Equal(t, "wake", sec.labels[markKey], rel+": ours, so an install knows to end it")
 	}
 
 	// Idempotent: nothing left of ours to replace.
@@ -302,4 +302,95 @@ func TestOnlyEmployeeLanesSleep(t *testing.T) {
 
 	_, err = c.WakeLane(context.Background(), "ns-test", "ci-5")
 	require.ErrorContains(t, err, "only employee")
+}
+
+func TestHoldsAreCappedAtTheEnginesHoldMax(t *testing.T) {
+	f := laneKube()
+	c := newSleepCluster(f)
+	c.SleepHold = 90 * 24 * time.Hour
+
+	_, err := c.SleepLane(context.Background(), "ns-test", testLane)
+	require.NoError(t, err)
+
+	assert.Equal(t, stamp(MaxHold), f.newest("wallet-emp-jdoe").labels[keepKey])
+}
+
+func TestReleaseSecretsAreReadAsMetadataOnly(t *testing.T) {
+	f := laneKube()
+
+	_, err := newSleepCluster(f).SleepLane(context.Background(), "ns-test", testLane)
+	require.NoError(t, err)
+
+	var seen bool
+
+	for _, r := range f.reads {
+		if strings.Contains(r, "get secrets") {
+			seen = true
+
+			assert.Contains(t, r, "--show-labels", "a server-side table, never the objects")
+			assert.NotContains(t, r, "-o json", "the release payload is not read")
+		}
+	}
+
+	assert.True(t, seen)
+}
+
+// secretTable is one line of `kubectl get secrets --show-labels`.
+func secretTable(release string, extra ...string) string {
+	labels := append([]string{"name=" + release, "owner=helm", "version=3"}, extra...)
+
+	return "sh.helm.release.v1." + release + ".v3 helm.sh/release.v1 1 5m " + strings.Join(labels, ",") + "\n"
+}
+
+func installIntoLane(t *testing.T, secrets string) string {
+	t.Helper()
+
+	s := laneStub("v4.3.0")
+	s.on("kubectl get secrets", secrets, nil)
+
+	require.NoError(t, (&Cluster{Runner: s}).Install(context.Background(), testNS,
+		Install{Release: "wallet-emp-jdoe", Chart: "chart.tgz", Lane: testLane}))
+
+	up := helmUpgrades(s)
+	require.Len(t, up, 1)
+
+	return up[0]
+}
+
+func TestInstallEndsAHoldOfOurs(t *testing.T) {
+	for _, mark := range []string{"true", "wake"} {
+		up := installIntoLane(t, secretTable("wallet-emp-jdoe", "gemaal.io/keep-until=20261215T000000Z", "gemaal.io/sleep-hold="+mark))
+		assert.Contains(t, up, "gemaal.io/keep-until=null", "Helm 4 carries the label forward unless it is nulled: "+mark)
+		assert.Contains(t, up, "gemaal.io/sleep-hold=null", mark)
+	}
+}
+
+func TestInstallLeavesAPersonsHoldAlone(t *testing.T) {
+	up := installIntoLane(t, secretTable("wallet-emp-jdoe", "gemaal.io/keep-until=20261215T000000Z"))
+	assert.NotContains(t, up, "keep-until=null")
+}
+
+func TestInstallWithoutAReleaseSecretWarnsAndContinues(t *testing.T) {
+	up := installIntoLane(t, "")
+	assert.NotContains(t, up, "=null")
+}
+
+func TestInstallReadsOnlyItsOwnReleaseSecretByName(t *testing.T) {
+	s := laneStub("v4.3.0")
+	s.on("kubectl get secrets", "", nil)
+
+	require.NoError(t, (&Cluster{Runner: s}).Install(context.Background(), testNS,
+		Install{Release: "wallet-emp-jdoe", Chart: "chart.tgz", Lane: testLane}))
+
+	var got string
+
+	for _, c := range s.joined() {
+		if strings.Contains(c, "get secrets") {
+			got = c
+		}
+	}
+
+	assert.Contains(t, got, "-l owner=helm,name in (wallet-emp-jdoe)")
+	assert.Contains(t, got, "--show-labels")
+	assert.NotContains(t, got, "-o json")
 }

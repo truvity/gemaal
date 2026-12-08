@@ -61,7 +61,10 @@ func (f *fakeKube) release(release string, version int) *fakeSecret {
 	return sec
 }
 
-func (f *fakeKube) secretList() string {
+// secretList prints what `kubectl get secrets --show-labels --no-headers`
+// prints (a server-side table: no payload ever reaches the client), only
+// the Secrets whose release the selector's `name in (...)` names, if any.
+func (f *fakeKube) secretList(selector string) string {
 	var names []string
 	for n := range f.secrets {
 		names = append(names, n)
@@ -69,16 +72,35 @@ func (f *fakeKube) secretList() string {
 
 	sort.Strings(names)
 
-	items := []any{}
+	var only map[string]bool
+
+	if _, rest, ok := strings.Cut(selector, "name in ("); ok {
+		list, _, _ := strings.Cut(rest, ")")
+		only = map[string]bool{}
+
+		for _, r := range strings.Split(list, ",") {
+			only[r] = true
+		}
+	}
+
+	var b strings.Builder
 
 	for _, n := range names {
 		sec := f.secrets[n]
-		items = append(items, map[string]any{"metadata": map[string]any{"name": sec.name, "labels": sec.labels}})
+		if only != nil && !only[sec.release] {
+			continue
+		}
+
+		var kv []string
+		for k, v := range sec.labels {
+			kv = append(kv, k+"="+v)
+		}
+
+		sort.Strings(kv)
+		fmt.Fprintf(&b, "%s helm.sh/release.v1 1 5m %s\n", sec.name, strings.Join(kv, ","))
 	}
 
-	b, _ := json.Marshal(map[string]any{"kind": "List", "items": items})
-
-	return string(b)
+	return b.String()
 }
 
 // newest is the newest revision's Secret of a release.
@@ -177,7 +199,7 @@ func (f *fakeKube) Output(_ context.Context, argv ...string) (string, error) {
 
 		return "{}", nil
 	case argv[1] == "get" && argv[2] == "secrets":
-		return f.secretList(), nil
+		return f.secretList(strings.Join(argv, " ")), nil
 	case argv[1] == "get" && argv[2] == "deployments,statefulsets":
 		return f.list("Deployment", "StatefulSet"), nil
 	case argv[1] == "get" && argv[2] == "clusters.postgresql.cnpg.io":

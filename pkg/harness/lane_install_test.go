@@ -19,7 +19,7 @@ func laneStub(helmVersion string) *stubRunner {
 	s := &stubRunner{}
 	s.on("helm version", helmVersion, nil)
 	s.on("kubectl get deployments,statefulsets", `{"items":[]}`, nil)
-	s.on("kubectl get secrets", `{"items":[]}`, nil)
+	s.on("kubectl get secrets", "", nil)
 	s.on("kubectl get --raw", "{}", nil)
 	s.on("kubectl get clusters.postgresql.cnpg.io", `{"items":[]}`, nil)
 

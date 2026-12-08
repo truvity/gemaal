@@ -60,8 +60,8 @@ import (
 //   - Wake also replaces the sleep hold with a short WakeHold (14 hours by
 //     default): the engine's clock is the release's last helm activity,
 //     which a wake is not, so removing the hold outright would hand a
-//     freshly woken lane to the next TTL tick. An install (a new release
-//     revision, whose ledger is stamped afresh) supersedes it.
+//     freshly woken lane to the next TTL tick. An install ends it
+//     explicitly (holdEndLabels): Helm carries Secret labels forward.
 //   - Both are idempotent: running either twice changes nothing the
 //     second time.
 //   - Workloads scaled by an autoscaler other than the scale subresource's

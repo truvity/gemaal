@@ -13,8 +13,8 @@ and those disagree, the source is right.
 | `install` | client-side `helm upgrade --install` of the ring pair, ledger labels stamped (`--chart`, `--infra-chart`, `--ttl`, `--keep-until`) |
 | `uninstall` | uninstall the ring pair — `<release>` first, then `<release>-infra` |
 | `decommission` | uninstall the resolved tenant's ring pair **now**: the explicit end-of-life call |
-| `sleep` | hold the resolved employee lane against the TTL sweep (`keep-until` on its newest release Secrets, `--hold`, 7 days by default), scale its workloads to 0 (replicas recorded in `<labelDomain>/replicas-before-sleep`) and hibernate its CNPG Clusters (`cnpg.io/hibernation=on`); nothing is deleted; idempotent; needs lane mode |
-| `wake` | remove the hibernation annotation and wait for the CNPG Clusters to be Ready, restore the recorded replicas, replace the sleep hold with a short one (`--hold`, 14h by default, `0` clears); idempotent; needs lane mode |
+| `sleep` | hold the resolved employee lane against the TTL sweep (`keep-until` on its newest release Secrets, `--hold`, 7 days by default and at most 7 days), scale its workloads to 0 (replicas recorded in `<labelDomain>/replicas-before-sleep`) and hibernate its CNPG Clusters (`cnpg.io/hibernation=on`); nothing is deleted; idempotent; needs lane mode |
+| `wake` | remove the hibernation annotation and wait for the CNPG Clusters to be Ready, restore the recorded replicas, replace the sleep hold with a short one (`--hold`, 14h by default, `0` clears; at most 7 days); idempotent; needs lane mode |
 | `plan` | ConnectRPC: what the service would do (`--namespace`, `--release` narrow it) |
 | `checkout` | ConnectRPC: claim a tenant for a period (`--namespace`, `--release`, `--for`) |
 | `extend` | ConnectRPC: push the keep-until out (`--namespace`, `--release`, `--for`) |
