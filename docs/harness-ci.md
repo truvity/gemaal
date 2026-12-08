@@ -73,3 +73,33 @@ Two suites claiming one tenant/release contend on the gemaal lease; the
 loser prints who holds it and stops. Per-run release names in CI make
 contention impossible; locally, a run within ~90s of an interrupted one
 waits out the abandoned claim. Do not "fix" this with retries.
+
+## A CNPG pod unreachable from the operator (opt-in)
+
+On EKS Auto Mode a pg instance pod on a freshly booted node can be 1/1
+Running yet unreachable from the CNPG operator (a stale network-policy
+attach; the kernel runbook `docs/operations/netpol-stale-new-node.md`).
+The operator then sets the Cluster's `.status.phase` to `Instance Status
+Extraction Error: HTTP communication issue` and never leaves it, so
+`helm --wait` runs out its budget. Deleting the pod fixes it.
+
+`Cluster.Install` can do that once, for you. Turn it on in the runner
+environment, not in code:
+
+```
+GEMAAL_CNPG_PROBE_STALL_RECREATE=true   # default off
+GEMAAL_CNPG_PROBE_STALL_AFTER=3m        # how long the phase must hold, unbroken
+```
+
+(or `Cluster.CNPGProbeStall{Recreate, After}`). While helm waits, a stall
+that holds for the whole window deletes the primary pod the Cluster
+status names, once per `Cluster` value, and logs
+`cnpg_probe_stall_pod_recreated` with namespace, cluster, pod, node and
+elapsed time. If the stall comes back, the install fails with a
+`CNPGProbeStallError` naming the node; there is no second deletion.
+
+It acts only in `ci-*` and `emp-*` namespaces (`TierForNamespace`) and
+logs `cnpg_probe_stall_refused` anywhere else. The runner's identity needs
+get/list on `clusters.postgresql.cnpg.io` and get/list/delete on pods in
+those namespaces; the chart's `rbac.cnpgProbeStall` renders exactly that.
+

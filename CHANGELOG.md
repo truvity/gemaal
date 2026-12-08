@@ -3,6 +3,30 @@
 One heading per release; full detail lives in the [release
 notes](https://github.com/truvity/gemaal/releases) and the git history.
 
+## Unreleased
+
+**Added:**
+
+- **CNPG probe-stall mitigation in the harness** (opt-in, off by default;
+  [INF-2363](https://linear.app/truvity/issue/INF-2363)). On EKS Auto Mode a
+  pg instance pod on a freshly booted node can be 1/1 Running yet
+  unreachable from the CNPG operator (stale network-policy attach, kernel
+  runbook `docs/operations/netpol-stale-new-node.md`), which stalls every
+  `helm --wait` behind it. With `GEMAAL_CNPG_PROBE_STALL_RECREATE=true` (or
+  `Cluster.CNPGProbeStall.Recreate`), `Cluster.Install` watches the
+  namespace's CNPG Clusters while helm waits: when `.status.phase` is
+  `Instance Status Extraction Error: ...` continuously for 3m
+  (`GEMAAL_CNPG_PROBE_STALL_AFTER` / `CNPGProbeStall.After`), it deletes the
+  primary pod the status names, once, and logs
+  `cnpg_probe_stall_pod_recreated` (namespace, cluster, pod, node, elapsed).
+  A second stall fails the install with a `CNPGProbeStallError` naming the
+  node and deletes nothing. It acts only in `ci-*` and `emp-*` namespaces
+  (`TierForNamespace`), never elsewhere.
+- Chart: optional `rbac.cnpgProbeStall` (off by default): a ClusterRole with
+  get/list on `clusters.postgresql.cnpg.io` and get/list/delete on pods,
+  bound by one RoleBinding per listed `ci-*`/`emp-*` namespace to the CI
+  runner's identity. Nothing is added to the watch or sweep roles.
+
 ## v0.28.0
 
 - **Feature: lanes (opt-in, off by default).** One namespace per

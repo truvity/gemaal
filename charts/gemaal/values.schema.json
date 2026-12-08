@@ -57,6 +57,31 @@
           "properties": {
             "enabled": { "type": "boolean" }
           }
+        },
+        "cnpgProbeStall": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "namespaces": {
+              "type": "array",
+              "items": { "type": "string", "pattern": "^(ci|emp)-.+$" }
+            },
+            "subjects": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["kind", "name"],
+                "properties": {
+                  "kind": { "enum": ["ServiceAccount", "User", "Group"] },
+                  "name": { "type": "string", "minLength": 1 },
+                  "namespace": { "type": "string" },
+                  "apiGroup": { "type": "string" }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
         }
       }
     },
