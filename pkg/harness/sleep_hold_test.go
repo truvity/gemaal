@@ -116,7 +116,7 @@ func TestWakeReplacesTheSleepHoldWithAShortOne(t *testing.T) {
 	for _, rel := range []string{"wallet-emp-jdoe", "wallet-emp-jdoe-infra", "wallet-emp-jdoe-db"} {
 		sec := f.newest(rel)
 		assert.Equal(t, stamp(14*time.Hour), sec.labels[keepKey], rel+": the engine's clock is helm activity, not wake")
-		assert.Equal(t, "g"+sec.labels[keepKey], sec.labels[markKey], rel+": ours, so an install knows to end it")
+		assert.Equal(t, sec.labels[keepKey], sec.labels[markKey], rel+": ours, so an install knows to end it")
 	}
 
 	// Idempotent: nothing left of ours to replace.
@@ -373,7 +373,7 @@ func labelCalls(calls []string) []string {
 }
 
 func TestInstallEndsAHoldOfOursAfterwards(t *testing.T) {
-	for _, mark := range []string{"20261215T000000Z", "g20261215T000000Z"} {
+	for _, mark := range []string{"20261215T000000Z"} {
 		calls, err := installIntoLane(t, secretTable("wallet-emp-jdoe", "gemaal.io/keep-until=20261215T000000Z", "gemaal.io/sleep-hold="+mark), nil)
 		require.NoError(t, err)
 
@@ -415,7 +415,7 @@ func TestInstallWithoutAReleaseSecretWarnsAndContinues(t *testing.T) {
 }
 
 func TestInstallSurvivesAFailedHoldRemoval(t *testing.T) {
-	table := secretTable("wallet-emp-jdoe", "gemaal.io/sleep-hold=g20261215T000000Z", "gemaal.io/keep-until=20261215T000000Z")
+	table := secretTable("wallet-emp-jdoe", "gemaal.io/sleep-hold=20261215T000000Z", "gemaal.io/keep-until=20261215T000000Z")
 	calls, err := installIntoLane(t, table, errors.New("forbidden"))
 	require.NoError(t, err, "a failed label write only warns")
 	assert.Len(t, labelCalls(calls), 1)
@@ -471,7 +471,7 @@ func TestWakeLeavesAnOverwrittenKeepUntilAlone(t *testing.T) {
 	assert.NotContains(t, sec.labels, markKey, "only the stale marker went")
 
 	// The ones sleep wrote and nobody touched are replaced as usual.
-	assert.Equal(t, "g"+stamp(14*time.Hour), f.newest("wallet-emp-jdoe-db").labels[markKey])
+	assert.Equal(t, stamp(14*time.Hour), f.newest("wallet-emp-jdoe-db").labels[markKey])
 }
 
 func TestAGraceIsNotExtendedByASecondWake(t *testing.T) {
@@ -489,4 +489,69 @@ func TestAGraceIsNotExtendedByASecondWake(t *testing.T) {
 	_, err = c.WakeLane(context.Background(), "ns-test", testLane)
 	require.NoError(t, err)
 	assert.Len(t, f.writes, writes)
+}
+
+func holdLabelsOf(f *fakeKube, rel string) (keep, mark string) {
+	sec := f.newest(rel)
+
+	return sec.labels[keepKey], sec.labels[markKey]
+}
+
+func TestSleepAndWakeNeverShortenAPersonsHold(t *testing.T) {
+	longer, shorter, equal := stamp(30*24*time.Hour), stamp(time.Hour), stamp(7*24*time.Hour)
+
+	f := laneKube()
+	f.newest("wallet-emp-jdoe").labels[keepKey] = longer
+	f.newest("wallet-emp-jdoe-infra").labels[keepKey] = shorter
+	f.newest("wallet-emp-jdoe-db").labels[keepKey] = "not-a-time"
+
+	c := newSleepCluster(f)
+	c.SleepHold = 7 * 24 * time.Hour
+
+	_, err := c.SleepLane(context.Background(), "ns-test", testLane)
+	require.NoError(t, err)
+
+	keep, mark := holdLabelsOf(f, "wallet-emp-jdoe")
+	assert.Equal(t, longer, keep, "a longer foreign hold is left alone")
+	assert.Empty(t, mark)
+
+	keep, mark = holdLabelsOf(f, "wallet-emp-jdoe-infra")
+	assert.Equal(t, equal, keep, "an earlier foreign hold is extended")
+	assert.Equal(t, equal, mark, "and becomes ours")
+
+	keep, mark = holdLabelsOf(f, "wallet-emp-jdoe-db")
+	assert.Equal(t, "not-a-time", keep, "an unparsable value is left alone")
+	assert.Empty(t, mark)
+
+	// Wake: the grace (14h) is shorter than the person's 30d hold, equal-or-
+	// longer than nothing of ours; their hold stays, ours becomes the grace.
+	_, err = c.WakeLane(context.Background(), "ns-test", testLane)
+	require.NoError(t, err)
+
+	keep, _ = holdLabelsOf(f, "wallet-emp-jdoe")
+	assert.Equal(t, longer, keep)
+
+	keep, mark = holdLabelsOf(f, "wallet-emp-jdoe-infra")
+	assert.Equal(t, stamp(14*time.Hour), keep)
+	assert.Equal(t, keep, mark)
+
+	keep, _ = holdLabelsOf(f, "wallet-emp-jdoe-db")
+	assert.Equal(t, "not-a-time", keep)
+}
+
+func TestWakeExtendsAnEarlierForeignHoldToTheGrace(t *testing.T) {
+	f := laneKube()
+	c := newSleepCluster(f)
+
+	_, err := c.SleepLane(context.Background(), "ns-test", testLane)
+	require.NoError(t, err)
+
+	f.newest("wallet-emp-jdoe").labels[keepKey] = stamp(time.Hour) // overwritten since: foreign, shorter than the grace
+
+	_, err = c.WakeLane(context.Background(), "ns-test", testLane)
+	require.NoError(t, err)
+
+	keep, mark := holdLabelsOf(f, "wallet-emp-jdoe")
+	assert.Equal(t, stamp(14*time.Hour), keep)
+	assert.Equal(t, keep, mark)
 }

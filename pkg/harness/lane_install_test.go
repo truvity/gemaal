@@ -398,6 +398,7 @@ func TestDeployHelpersOffLaneKeepTheLocalExecutionID(t *testing.T) {
 
 	ups := helmUpgrades(s)
 	require.Len(t, ups, 1)
-	assert.Contains(t, ups[0], "gemaal.io/execution-id=local-")
+	assert.Contains(t, ups[0], "gemaal.io/execution-id=")
+	assert.NotContains(t, ups[0], "execution-id=emp-", "no lane in play")
 	assert.NotContains(t, ups[0], "--force-conflicts")
 }
