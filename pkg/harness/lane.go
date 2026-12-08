@@ -67,7 +67,7 @@ var ciLane = regexp.MustCompile(`^ci-[0-9]+$`)
 // "<component>-ci-<digits>-db" and "<component>-emp-<5 lowercase
 // letters>-db" only. Any other slug is a valid lane here — it installs,
 // sleeps and wakes — but its orphans are not swept today; the engine
-// side is tracked in INF-2365.
+// side is a platform follow-up.
 func ValidateLane(lane string) error {
 	if err := validName(lane, "lane", MaxNamespaceLen); err != nil {
 		return err

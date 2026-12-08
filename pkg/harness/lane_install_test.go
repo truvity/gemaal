@@ -57,7 +57,7 @@ func TestInstallIntoAnEmployeeLaneWakesFirstAndForcesConflictsOnHelm4(t *testing
 
 	calls := s.joined()
 	require.Len(t, helmUpgrades(s), 1)
-	assert.Contains(t, helmUpgrades(s)[0], "--force-conflicts")
+	assert.Contains(t, helmUpgrades(s)[0], "--server-side=true --force-conflicts")
 	assert.Less(t, index(calls, "kubectl get deployments,statefulsets"), index(calls, "helm upgrade"), "the lane is looked at before helm runs")
 }
 

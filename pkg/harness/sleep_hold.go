@@ -21,7 +21,7 @@ import (
 // TTL sweep by this label alone — written the way the engine writes it
 // (`kubectl label secret --overwrite`, key <labelDomain>/keep-until, value
 // in KeepUntilLayout) — until the engine itself learns to sleep idle
-// employee lanes instead of deleting them (INF-2365).
+// employee lanes instead of deleting them (a platform follow-up).
 
 // DefaultSleepHold is how long a sleep holds its lane against the TTL
 // sweep when Cluster.SleepHold is unset.
