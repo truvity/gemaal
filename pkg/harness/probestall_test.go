@@ -23,16 +23,20 @@ const stallPhase = "Instance Status Extraction Error: HTTP communication issue"
 // `get clusters.postgresql.cnpg.io`; helm blocks until its context ends,
 // like a `helm --wait` that never converges.
 type stallRunner struct {
-	mu       sync.Mutex
-	phase    func() string
-	podLabel string
-	deleted  []string
-	calls    []string
-	helmDone chan struct{}
+	mu           sync.Mutex
+	phase        func() string
+	podLabel     string
+	release      string // helm release of the install's own Cluster "pg"
+	noAnnotation bool   // the Cluster carries only the app.kubernetes.io/instance label
+	labels       string // extra labels JSON members of the own Cluster, e.g. `"gemaal.io/execution-id":"ci-123"`
+	other        bool   // a stalled Cluster "other-pg" of ANOTHER release, same namespace
+	deleted      []string
+	calls        []string
+	helmDone     chan struct{}
 }
 
 func newStallRunner(phase func() string) *stallRunner {
-	return &stallRunner{phase: phase, podLabel: "pg", helmDone: make(chan struct{})}
+	return &stallRunner{phase: phase, podLabel: "pg", release: "app-ci-1-db", helmDone: make(chan struct{})}
 }
 
 func (r *stallRunner) record(argv []string) string {
@@ -69,7 +73,22 @@ func (r *stallRunner) Output(_ context.Context, argv ...string) (string, error) 
 
 	switch {
 	case strings.Contains(joined, " get clusters.postgresql.cnpg.io "):
-		return fmt.Sprintf(`{"items":[{"metadata":{"name":"pg"},"status":{"phase":%q,"currentPrimary":"pg-1"}}]}`, r.phase()), nil
+		ann := fmt.Sprintf(`"annotations":{"meta.helm.sh/release-name":%q}`, r.release)
+		if r.noAnnotation {
+			ann = `"annotations":{}`
+			r.labels = fmt.Sprintf(`"app.kubernetes.io/instance":%q`, r.release)
+		}
+
+		items := fmt.Sprintf(`{"metadata":{"name":"pg",%s,"labels":{%s}},`+
+			`"status":{"phase":%q,"currentPrimary":"pg-1"}}`, ann, r.labels, r.phase())
+		if r.other {
+			items += fmt.Sprintf(`,{"metadata":{"name":"other-pg","annotations":{"meta.helm.sh/release-name":"other-emp-abcde-db"}},`+
+				`"status":{"phase":%q,"currentPrimary":"other-1"}}`, stallPhase)
+		}
+
+		return `{"items":[` + items + `]}`, nil
+	case strings.Contains(joined, " get pod other-1 ") && strings.HasSuffix(joined, "-o json"):
+		return `{"metadata":{"labels":{"cnpg.io/cluster":"other-pg"}},"spec":{"nodeName":"i-0other"}}`, nil
 	case strings.Contains(joined, " get pod pg-1 ") && strings.HasSuffix(joined, "-o json"):
 		return fmt.Sprintf(`{"metadata":{"labels":{"cnpg.io/cluster":%q}},"spec":{"nodeName":"i-0abc"}}`, r.podLabel), nil
 	case strings.Contains(joined, " get pod pg-1 "):
@@ -135,11 +154,11 @@ func logEvents(t *testing.T, buf *bytes.Buffer, event string) []map[string]any {
 }
 
 func stalledState() cnpgClusterState {
-	return cnpgClusterState{Name: "pg", Phase: stallPhase, CurrentPrimary: "pg-1"}
+	return cnpgClusterState{Name: "pg", Release: "app-ci-1-db", Phase: stallPhase, CurrentPrimary: "pg-1"}
 }
 
 func healthyState() cnpgClusterState {
-	return cnpgClusterState{Name: "pg", Phase: "Cluster in healthy state", CurrentPrimary: "pg-1"}
+	return cnpgClusterState{Name: "pg", Release: "app-ci-1-db", Phase: "Cluster in healthy state", CurrentPrimary: "pg-1"}
 }
 
 func TestStallDetectorContinuousThreeMinutesActs(t *testing.T) {
@@ -211,18 +230,59 @@ func TestStallSignalIsThePhasePrefix(t *testing.T) {
 	assert.False(t, cnpgClusterState{}.stalled())
 }
 
-func TestStallAllowedNamespaceIsCIAndEmployeeOnly(t *testing.T) {
-	for ns, want := range map[string]bool{
-		"ci-myorg-myapp": true,
-		"emp-jdoe":       true,
-		"wallet-primary": false,
-		"wallet-alpha":   false, // a preview lane
-		"kube-system":    false,
-		"cnpg-system":    false,
-		"employee-jdoe":  false,
-		"":               false,
+func TestStallScopeTierGuard(t *testing.T) {
+	tests := []struct {
+		name      string
+		namespace string
+		release   string
+		want      string
+	}{
+		{"ci prefix", "ci-myorg-myapp", "app-ci-1-db", TierCI},
+		{"emp prefix", "emp-jdoe", "app-emp-abcde", TierEmployee},
+		{"ci prefix, any release", "ci-myorg-myapp", "app", TierCI},
+		{"-test ci lane", "wallet-pr-app-test", "app-ci-12", TierCI},
+		{"-test ci lane, infra companion", "wallet-pr-app-test", "app-ci-12-infra", TierCI},
+		{"-test ci lane, db companion", "wallet-pr-app-test", "app-ci-12-db", TierCI},
+		{"-test emp lane", "wallet-jdoe-app-test", "app-emp-abcde-db", TierEmployee},
+		{"-test emp lane with a label", "wallet-jdoe-app-test", "app-emp-ab-cd", TierEmployee},
+		{"-test, non-lane release", "wallet-pr-app-test", "wallet-primary", ""},
+		{"-test, preview release", "wallet-pr-app-test", "wallet-alpha-db", ""},
+		{"-test, lane in the middle only", "wallet-pr-app-test", "app-ci-12-extra", ""},
+		{"-test, ci lane without digits", "wallet-pr-app-test", "app-ci-x", ""},
+		{"lane release, non-test namespace", "wallet-primary", "app-ci-12", ""},
+		{"primary lane", "wallet-primary", "wallet-primary", ""},
+		{"preview lane", "wallet-alpha", "wallet-alpha", ""},
+		{"kube-system", "kube-system", "app-ci-12", ""},
+		{"cnpg-system", "cnpg-system", "app-ci-12", ""},
+		{"retired prefix", "employee-jdoe", "app-emp-abcde", ""},
+		{"empty", "", "", ""},
+		{"-test alone is not a suffix of a name", "test", "app-ci-12", ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sc := stallScope{Namespace: tt.namespace, Release: tt.release}
+			assert.Equal(t, tt.want, sc.tier())
+			assert.Equal(t, tt.want != "", sc.allowed())
+		})
+	}
+}
+
+func TestStallScopeOwnsOnlyTheInstallsOwnFamily(t *testing.T) {
+	sc := stallScope{Namespace: "wallet-pr-app-test", Release: "app-ci-12-db"}
+
+	for release, want := range map[string]bool{
+		"app-ci-12":          true,
+		"app-ci-12-infra":    true,
+		"app-ci-12-db":       true,
+		"app-ci-13-db":       false, // another CI lane of the same component
+		"app-emp-abcde-db":   false, // somebody's emp lane
+		"other-ci-12-db":     false,
+		"app-ci-1":           false, // prefix of ours, not ours
+		"app-ci-12-db-extra": false,
+		"":                   false, // no release stamp: never ours
 	} {
-		assert.Equal(t, want, stallAllowedNamespace(ns), ns)
+		assert.Equal(t, want, sc.owns(cnpgClusterState{Name: "pg", Release: release}), release)
 	}
 }
 
@@ -246,7 +306,7 @@ func TestActOnStallDeletesTheNamedPodOnceAndLogsIt(t *testing.T) {
 
 	for off := time.Duration(0); off <= 3*time.Minute; off += 15 * time.Second {
 		now = time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC).Add(off)
-		require.NoError(t, c.actOnStall(context.Background(), cfg, det, "ci-org-app", stalledState(), problem))
+		require.NoError(t, c.actOnStall(context.Background(), cfg, det, stallScope{Namespace: "ci-org-app", Release: "app-ci-1-db"}, stalledState(), problem))
 	}
 
 	assert.Equal(t, []string{"pg-1 ci-org-app"}, r.deletions())
@@ -282,7 +342,7 @@ func TestActOnStallUnderThreeMinutesDeletesNothing(t *testing.T) {
 
 	for off := time.Duration(0); off < 3*time.Minute; off += 15 * time.Second {
 		now = time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC).Add(off)
-		require.NoError(t, c.actOnStall(context.Background(), cfg, det, "ci-org-app", stalledState(), problem))
+		require.NoError(t, c.actOnStall(context.Background(), cfg, det, stallScope{Namespace: "ci-org-app", Release: "app-ci-1-db"}, stalledState(), problem))
 	}
 
 	assert.Empty(t, r.deletions())
@@ -301,7 +361,7 @@ func TestActOnStallNeverActsOutsideCIAndEmployeeTiers(t *testing.T) {
 
 			for off := time.Duration(0); off <= 10*time.Minute; off += 15 * time.Second {
 				now = time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC).Add(off)
-				require.NoError(t, c.actOnStall(context.Background(), cfg, det, ns, stalledState(), func(string, ...any) {}))
+				require.NoError(t, c.actOnStall(context.Background(), cfg, det, stallScope{Namespace: ns, Release: "app-ci-1-db"}, stalledState(), func(string, ...any) {}))
 			}
 
 			assert.Empty(t, r.deletions())
@@ -324,7 +384,8 @@ func TestActOnStallRefusesAPodOfAnotherCluster(t *testing.T) {
 
 	for off := time.Duration(0); off <= 4*time.Minute; off += 15 * time.Second {
 		now = time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC).Add(off)
-		require.NoError(t, c.actOnStall(context.Background(), cfg, det, "ci-org-app", stalledState(),
+		require.NoError(t, c.actOnStall(context.Background(), cfg, det,
+			stallScope{Namespace: "ci-org-app", Release: "app-ci-1-db"}, stalledState(),
 			func(msg string, _ ...any) { problems = append(problems, msg) }))
 	}
 
@@ -387,6 +448,8 @@ func TestInstallRecoveryAfterTheDeletionLeavesTheWaitAlone(t *testing.T) {
 		return stallPhase
 	})
 
+	r.release = "app-emp-abcde-db"
+
 	// Helm "converges" once the pod has been deleted: the stub's helm
 	// blocks on ctx, so flip health on the deletion and stop it by timeout.
 	var buf bytes.Buffer
@@ -417,7 +480,7 @@ func TestInstallRecoveryAfterTheDeletionLeavesTheWaitAlone(t *testing.T) {
 }
 
 func TestInstallOutsideCIAndEmployeeTiersNeverWatchesOrDeletes(t *testing.T) {
-	for _, ns := range []string{"wallet-primary", "wallet-alpha", "kube-system"} {
+	for _, ns := range []string{"wallet-primary", "wallet-alpha", "kube-system", "wallet-pr-app-test"} {
 		t.Run(ns, func(t *testing.T) {
 			r := newStallRunner(func() string { return stallPhase })
 
@@ -482,4 +545,196 @@ func TestProbeStallConfigFromEnvironment(t *testing.T) {
 
 	_, err = CNPGProbeStall{}.resolved()
 	require.Error(t, err)
+}
+
+// A shared -test namespace holds the Clusters of other lanes. Only the
+// install's own family is ever acted on.
+func TestInstallInSharedTestNamespaceNeverTouchesAnotherLanesCluster(t *testing.T) {
+	r := newStallRunner(func() string { return stallPhase }) // both Clusters stalled, forever
+	r.release = "app-ci-12-db"
+	r.other = true
+
+	var buf bytes.Buffer
+
+	c := &Cluster{Runner: r, CNPGProbeStall: CNPGProbeStall{
+		Recreate: true, After: 60 * time.Millisecond, PollInterval: 5 * time.Millisecond, Logger: jsonLogger(&buf),
+	}}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	err := c.Install(ctx, "wallet-pr-app-test", Install{Release: "app-ci-12-db", Chart: "chart"})
+
+	var stallErr *CNPGProbeStallError
+
+	require.ErrorAs(t, err, &stallErr)
+	assert.Equal(t, "pg", stallErr.Cluster)
+
+	assert.Equal(t, []string{"pg-1 wallet-pr-app-test"}, r.deletions(), "only the install's own primary, once")
+	assert.False(t, r.sawPrefix("kubectl get pod other-1"), "the other lane's pod is never even read")
+
+	for _, ev := range logEvents(t, &buf, EventCNPGProbeStallPodRecreated) {
+		assert.Equal(t, "pg", ev["cluster"])
+	}
+}
+
+func TestInstallWhoseOnlyStalledClusterIsAnotherLanesDeletesNothing(t *testing.T) {
+	r := newStallRunner(func() string { return "Cluster in healthy state" })
+	r.release = "app-ci-12-db"
+	r.other = true // other-pg stalls; ours is healthy
+
+	var buf bytes.Buffer
+
+	c := &Cluster{Runner: r, CNPGProbeStall: CNPGProbeStall{
+		Recreate: true, After: 20 * time.Millisecond, PollInterval: 2 * time.Millisecond, Logger: jsonLogger(&buf),
+	}}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+
+	err := c.Install(ctx, "wallet-pr-app-test", Install{Release: "app-ci-12", Chart: "chart"})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	assert.Empty(t, r.deletions())
+	assert.False(t, r.sawPrefix("kubectl get pod other-1"))
+	assert.False(t, r.sawPrefix("kubectl delete"))
+}
+
+func TestInstallInTestNamespaceWithANonLaneReleaseNeverWatches(t *testing.T) {
+	r := newStallRunner(func() string { return stallPhase })
+	r.release = "wallet-primary-db"
+
+	var buf bytes.Buffer
+
+	c := &Cluster{Runner: r, CNPGProbeStall: CNPGProbeStall{
+		Recreate: true, After: 10 * time.Millisecond, PollInterval: time.Millisecond, Logger: jsonLogger(&buf),
+	}}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+
+	err := c.Install(ctx, "wallet-pr-app-test", Install{Release: "wallet-primary-db", Chart: "chart"})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	assert.False(t, r.sawPrefix("kubectl"))
+	assert.Len(t, logEvents(t, &buf, EventCNPGProbeStallRefused), 1)
+}
+
+func TestInstallInTestNamespaceWithALaneReleaseRecreatesOnce(t *testing.T) {
+	r := newStallRunner(func() string { return stallPhase })
+	r.release = "app-emp-abcde-db"
+
+	var buf bytes.Buffer
+
+	c := &Cluster{Runner: r, CNPGProbeStall: CNPGProbeStall{
+		Recreate: true, After: 60 * time.Millisecond, PollInterval: 5 * time.Millisecond, Logger: jsonLogger(&buf),
+	}}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	err := c.Install(ctx, "wallet-jdoe-app-test", Install{Release: "app-emp-abcde-db", Chart: "chart"})
+
+	var stallErr *CNPGProbeStallError
+
+	require.ErrorAs(t, err, &stallErr)
+	assert.Equal(t, []string{"pg-1 wallet-jdoe-app-test"}, r.deletions())
+}
+
+// url-shortener-shaped names (url-shortener#118): releases us-<lane>,
+// us-<lane>-infra, us-<lane>-db; the Cluster is us-<lane>-infra-pg,
+// rendered by the -infra release, not by -db.
+func TestStallScopeUrlShortenerShapedNames(t *testing.T) {
+	const ns = "wallet-pr-url-shortener-test"
+
+	for _, lane := range []string{"ci-123", "emp-abc"} {
+		for _, rel := range []string{"us-" + lane, "us-" + lane + "-infra", "us-" + lane + "-db"} {
+			sc := stallScope{Namespace: ns, Release: rel}
+			require.True(t, sc.allowed(), "%s in %s", rel, ns)
+			assert.Equal(t, lane, sc.lane())
+
+			own := cnpgClusterState{Name: "us-" + lane + "-infra-pg", Release: "us-" + lane + "-infra", ExecutionID: lane}
+			assert.True(t, sc.owns(own), "%s owns its infra-rendered cluster, whichever release is installing", rel)
+
+			// Same lane family, Cluster without the execution-id label: owned by release.
+			own.ExecutionID = ""
+			assert.True(t, sc.owns(own))
+
+			// Another lane's infra cluster, a mislabelled one, and an unstamped one.
+			other := "ci-124"
+			if lane == "ci-123" {
+				other = "emp-abc"
+			}
+
+			assert.False(t, sc.owns(cnpgClusterState{Name: "us-" + other + "-infra-pg", Release: "us-" + other + "-infra", ExecutionID: other}))
+			assert.False(t, sc.owns(cnpgClusterState{Name: "x", Release: "us-" + lane + "-infra", ExecutionID: other}),
+				"our release but another lane's execution-id: not ours")
+			assert.False(t, sc.owns(cnpgClusterState{Name: "x", ExecutionID: lane}), "execution-id alone, no release: not ours")
+		}
+	}
+}
+
+func TestInstallUrlShortenerShapedInfraClusterRecreatedOnceOthersUntouched(t *testing.T) {
+	r := newStallRunner(func() string { return stallPhase })
+	r.release = "us-ci-123-infra" // rendered by -infra; the install being waited on is -infra too
+	r.labels = `"gemaal.io/execution-id":"ci-123"`
+	r.other = true
+
+	var buf bytes.Buffer
+
+	c := &Cluster{Runner: r, CNPGProbeStall: CNPGProbeStall{
+		Recreate: true, After: 60 * time.Millisecond, PollInterval: 5 * time.Millisecond, Logger: jsonLogger(&buf),
+	}}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	err := c.Install(ctx, "wallet-pr-url-shortener-test", Install{Release: "us-ci-123-infra", Chart: "chart"})
+
+	var stallErr *CNPGProbeStallError
+
+	require.ErrorAs(t, err, &stallErr)
+	assert.Equal(t, []string{"pg-1 wallet-pr-url-shortener-test"}, r.deletions())
+	assert.False(t, r.sawPrefix("kubectl get pod other-1"))
+}
+
+func TestInstallOwnsClusterByInstanceLabelWhenNoHelmAnnotation(t *testing.T) {
+	r := newStallRunner(func() string { return stallPhase })
+	r.release = "us-emp-abc-infra"
+	r.noAnnotation = true
+
+	var buf bytes.Buffer
+
+	c := &Cluster{Runner: r, CNPGProbeStall: CNPGProbeStall{
+		Recreate: true, After: 60 * time.Millisecond, PollInterval: 5 * time.Millisecond, Logger: jsonLogger(&buf),
+	}}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	err := c.Install(ctx, "wallet-jdoe-url-shortener-test", Install{Release: "us-emp-abc-db", Chart: "chart"})
+
+	var stallErr *CNPGProbeStallError
+
+	require.ErrorAs(t, err, &stallErr)
+	assert.Equal(t, []string{"pg-1 wallet-jdoe-url-shortener-test"}, r.deletions())
+}
+
+func TestInstallClusterWithAnotherLanesExecutionIDIsNeverDeleted(t *testing.T) {
+	r := newStallRunner(func() string { return stallPhase })
+	r.release = "us-ci-123-infra"
+	r.labels = `"gemaal.io/execution-id":"ci-999"`
+
+	var buf bytes.Buffer
+
+	c := &Cluster{Runner: r, CNPGProbeStall: CNPGProbeStall{
+		Recreate: true, After: 20 * time.Millisecond, PollInterval: 2 * time.Millisecond, Logger: jsonLogger(&buf),
+	}}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+
+	err := c.Install(ctx, "wallet-pr-url-shortener-test", Install{Release: "us-ci-123-infra", Chart: "chart"})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Empty(t, r.deletions())
 }

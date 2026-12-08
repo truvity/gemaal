@@ -329,7 +329,7 @@ func (c *Cluster) Install(ctx context.Context, namespace string, in Install) err
 		argv = append(argv, "--set", s)
 	}
 
-	if err := c.runWatchingProbeStall(ctx, namespace, func(ctx context.Context) error {
+	if err := c.runWatchingProbeStall(ctx, stallScope{Namespace: namespace, Release: in.Release}, func(ctx context.Context) error {
 		return c.runner().Run(ctx, argv...)
 	}); err != nil {
 		return err

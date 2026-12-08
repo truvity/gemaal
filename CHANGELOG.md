@@ -20,10 +20,15 @@ notes](https://github.com/truvity/gemaal/releases) and the git history.
   `cnpg_probe_stall_pod_recreated` (namespace, cluster, pod, node, elapsed).
   A second stall fails the install with a `CNPGProbeStallError` naming the
   node and deletes nothing. It acts only in `ci-*` and `emp-*` namespaces
-  (`TierForNamespace`), never elsewhere.
+  (`TierForNamespace`), or in a per-install `*-test` namespace when the
+  release being installed ends in a lane suffix (`-ci-<digits>`,
+  `-emp-<label>`), never elsewhere; and only on that install's own
+  Clusters (rendered by `<release>`, `<release>-infra` or `<release>-db`,
+  and carrying no other lane's `execution-id`), never another lane's in a
+  shared `-test` namespace.
 - Chart: optional `rbac.cnpgProbeStall` (off by default): a ClusterRole with
   get/list on `clusters.postgresql.cnpg.io` and get/list/delete on pods,
-  bound by one RoleBinding per listed `ci-*`/`emp-*` namespace to the CI
+  bound by one RoleBinding per listed `ci-*`/`emp-*`/`*-test` namespace to the CI
   runner's identity. Nothing is added to the watch or sweep roles.
 
 ## v0.28.0

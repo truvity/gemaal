@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,9 +31,16 @@ import (
 //
 //   - OPT IN (CNPGProbeStall.Recreate, or GEMAAL_CNPG_PROBE_STALL_RECREATE);
 //     off, nothing here runs and nothing is read from the cluster;
-//   - only in a CI or employee namespace by TierForNamespace — never a
-//     primary or preview lane, never any other namespace; the namespace
-//     is checked when the watch starts AND again at the deletion;
+//   - only in a CI or employee namespace — never a primary or preview
+//     lane, never any other namespace. That is a ci-*/emp-* name by
+//     TierForNamespace, or a per-install "-test" namespace when the
+//     release being installed carries a CI/employee lane suffix
+//     (stallScope.allowed); checked when the watch starts AND again at
+//     the deletion;
+//   - only THIS install's own Clusters: those a release of the install's
+//     family (<release>, <release>-infra, <release>-db) rendered. A -test
+//     namespace is shared by other lanes, whose Clusters are never acted
+//     on (stallScope.owns);
 //   - only while a helm install of this Cluster is waiting (Install), so
 //     the harness never touches a database it is not waiting for;
 //   - only after the stall has held for a CONTINUOUS CNPGProbeStall.After
@@ -179,23 +188,109 @@ func orUnknown(s string) string {
 	return s
 }
 
-// stallAllowedNamespace is the tier guard: the mitigation acts only in
-// the CI and employee tiers TierForNamespace derives from the namespace
-// name. Everything else — primary and preview lanes, kube-system, any
-// other namespace — is refused.
-func stallAllowedNamespace(namespace string) bool {
-	switch TierForNamespace(namespace) {
+// stallLane is the lane suffix of an ephemeral install's base release
+// ("<component>-<lane>"): ci-<digits> or emp-<label>.
+var stallLane = regexp.MustCompile(`-(ci-[0-9]+|emp-[a-z0-9-]+)$`)
+
+// stallTestNamespaceSuffix marks a per-install namespace, shared by the
+// releases of the lanes installed into it.
+const stallTestNamespaceSuffix = "-test"
+
+// stallScope is what one install may touch: its namespace and its own
+// release family. It is the tier guard and the scoping rule in one.
+type stallScope struct {
+	Namespace string
+
+	// Release is the release being installed: the base release, or its
+	// -infra / -db companion.
+	Release string
+}
+
+// base is the install's base release: Release without its ring suffix.
+func (sc stallScope) base() string {
+	r := sc.Release
+	r = strings.TrimSuffix(r, "-infra")
+	r = strings.TrimSuffix(r, "-db")
+
+	return r
+}
+
+// lane is the lane suffix of the base release ("ci-123", "emp-abc"), ""
+// when the release carries none.
+func (sc stallScope) lane() string {
+	if m := stallLane.FindStringSubmatch(sc.base()); m != nil {
+		return m[1]
+	}
+
+	return ""
+}
+
+// family is the ring: the base release and its two companions.
+func (sc stallScope) family() []string {
+	b := sc.base()
+
+	return []string{b, InfraRelease(b), DBRelease(b)}
+}
+
+// tier is the tier the mitigation may act in, "" when it may not: the
+// namespace-name tier (TierForNamespace) for ci-*/emp-* namespaces, or
+// the lane's tier for a "-test" namespace whose release carries a lane
+// suffix. Anything else — primary and preview lanes, kube-system, a
+// -test namespace with a non-lane release — is refused.
+func (sc stallScope) tier() string {
+	switch t := TierForNamespace(sc.Namespace); t {
 	case TierCI, TierEmployee:
-		return true
+		return t
+	}
+
+	if !strings.HasSuffix(sc.Namespace, stallTestNamespaceSuffix) {
+		return ""
+	}
+
+	m := stallLane.FindStringSubmatch(sc.base())
+	switch {
+	case m == nil:
+		return ""
+	case strings.HasPrefix(m[1], "ci-"):
+		return TierCI
 	default:
+		return TierEmployee
+	}
+}
+
+// allowed is the tier guard.
+func (sc stallScope) allowed() bool { return sc.tier() != "" }
+
+// owns reports whether the Cluster belongs to this install: a release
+// of its family rendered it (the helm release annotation, else the
+// app.kubernetes.io/instance label — releaseOf's rule; the family
+// includes <release>-infra, which is where a Cluster such as
+// <release>-infra-pg comes from, not only <release>-db), and, when it
+// carries the gemaal execution-id label and the install has a lane,
+// that label names this lane. A Cluster of another release or lane in
+// the same namespace is nobody's business here.
+func (sc stallScope) owns(st cnpgClusterState) bool {
+	if st.Release == "" {
 		return false
 	}
+
+	if !slices.Contains(sc.family(), st.Release) {
+		return false
+	}
+
+	if lane := sc.lane(); lane != "" && st.ExecutionID != "" && st.ExecutionID != lane {
+		return false
+	}
+
+	return true
 }
 
 // cnpgClusterState is the sliver of a CNPG Cluster's status the
 // detector reads.
 type cnpgClusterState struct {
 	Name           string
+	Release        string // the helm release that rendered it
+	ExecutionID    string // its gemaal execution-id label, when it has one
 	Phase          string
 	PhaseReason    string
 	CurrentPrimary string
@@ -324,7 +419,7 @@ func (c *Cluster) stallNow() time.Time {
 // runWatchingProbeStall runs fn (a helm --wait install) and, while it
 // runs and the mitigation is on, watches the namespace's CNPG Clusters.
 // A second stall cancels fn's context and fails with CNPGProbeStallError.
-func (c *Cluster) runWatchingProbeStall(ctx context.Context, namespace string, fn func(context.Context) error) error {
+func (c *Cluster) runWatchingProbeStall(ctx context.Context, scope stallScope, fn func(context.Context) error) error {
 	cfg, err := c.CNPGProbeStall.resolved()
 	if err != nil {
 		return err
@@ -334,12 +429,13 @@ func (c *Cluster) runWatchingProbeStall(ctx context.Context, namespace string, f
 		return fn(ctx)
 	}
 
-	if !stallAllowedNamespace(namespace) {
+	if !scope.allowed() {
 		cfg.Logger.WarnContext(ctx, EventCNPGProbeStallRefused,
 			"event", EventCNPGProbeStallRefused,
-			"namespace", namespace,
-			"tier", TierForNamespace(namespace),
-			"reason", "the cnpg probe-stall mitigation acts only in CI and employee namespaces",
+			"namespace", scope.Namespace,
+			"release", scope.Release,
+			"tier", TierForNamespace(scope.Namespace),
+			"reason", "the cnpg probe-stall mitigation acts only in CI and employee installs",
 		)
 
 		return fn(ctx)
@@ -355,7 +451,7 @@ func (c *Cluster) runWatchingProbeStall(ctx context.Context, namespace string, f
 	go func() {
 		defer close(done)
 
-		if werr := c.watchProbeStall(wctx, cfg, det, namespace); werr != nil {
+		if werr := c.watchProbeStall(wctx, cfg, det, scope); werr != nil {
 			cancel(werr)
 		}
 	}()
@@ -379,7 +475,9 @@ func (c *Cluster) runWatchingProbeStall(ctx context.Context, namespace string, f
 // its own — kubectl failing, a pod it may not delete — are logged and
 // the poll goes on, since a watcher must never break the install it
 // guards.
-func (c *Cluster) watchProbeStall(ctx context.Context, cfg CNPGProbeStall, det *stallDetector, namespace string) error {
+func (c *Cluster) watchProbeStall(ctx context.Context, cfg CNPGProbeStall, det *stallDetector, scope stallScope) error {
+	namespace := scope.Namespace
+
 	ticker := time.NewTicker(cfg.PollInterval)
 	defer ticker.Stop()
 
@@ -412,7 +510,11 @@ func (c *Cluster) watchProbeStall(ctx context.Context, cfg CNPGProbeStall, det *
 		}
 
 		for i := range states {
-			if err := c.actOnStall(ctx, cfg, det, namespace, states[i], problem); err != nil {
+			if !scope.owns(states[i]) {
+				continue // another release's Cluster: never observed, never acted on
+			}
+
+			if err := c.actOnStall(ctx, cfg, det, scope, states[i], problem); err != nil {
 				return err
 			}
 		}
@@ -420,8 +522,16 @@ func (c *Cluster) watchProbeStall(ctx context.Context, cfg CNPGProbeStall, det *
 }
 
 // actOnStall applies one poll of one Cluster.
-func (c *Cluster) actOnStall(ctx context.Context, cfg CNPGProbeStall, det *stallDetector, namespace string,
+func (c *Cluster) actOnStall(ctx context.Context, cfg CNPGProbeStall, det *stallDetector, scope stallScope,
 	st cnpgClusterState, problem func(string, ...any)) error {
+	namespace := scope.Namespace
+
+	// Defense in depth: the scope is the one decision, so it is asked
+	// again at the only place that acts.
+	if !scope.allowed() || !scope.owns(st) {
+		return nil
+	}
+
 	verdict, held := det.observe(c.stallNow(), namespace, st)
 
 	switch verdict {
@@ -450,12 +560,6 @@ func (c *Cluster) actOnStall(ctx context.Context, cfg CNPGProbeStall, det *stall
 		}
 
 	case stallRecreate:
-		// Defense in depth: the guard is the one decision, so it is
-		// asked again at the only place that writes.
-		if !stallAllowedNamespace(namespace) {
-			return nil
-		}
-
 		pod := st.primaryPod()
 		if pod == "" {
 			problem("cluster " + st.Name + " is stalled but its status names no primary pod; nothing to recreate")
@@ -498,6 +602,8 @@ func (c *Cluster) actOnStall(ctx context.Context, cfg CNPGProbeStall, det *stall
 // resource name: a bare "cluster" is ambiguous on a cluster that carries
 // other CRDs of that name.
 func (c *Cluster) listCNPGClusters(ctx context.Context, namespace string) ([]cnpgClusterState, error) {
+	execLabel := c.labelDomain() + "/execution-id"
+
 	out, err := c.runner().Output(ctx,
 		c.kubectlArgs("get", "clusters.postgresql.cnpg.io", "-n", namespace, "-o", "json")...)
 	if err != nil {
@@ -507,7 +613,9 @@ func (c *Cluster) listCNPGClusters(ctx context.Context, namespace string) ([]cnp
 	var list struct {
 		Items []struct {
 			Metadata struct {
-				Name string `json:"name"`
+				Name        string            `json:"name"`
+				Annotations map[string]string `json:"annotations"`
+				Labels      map[string]string `json:"labels"`
 			} `json:"metadata"`
 			Status struct {
 				Phase          string `json:"phase"`
@@ -527,7 +635,8 @@ func (c *Cluster) listCNPGClusters(ctx context.Context, namespace string) ([]cnp
 	for i := range list.Items {
 		it := &list.Items[i]
 		states = append(states, cnpgClusterState{
-			Name: it.Metadata.Name, Phase: it.Status.Phase, PhaseReason: it.Status.PhaseReason,
+			Name: it.Metadata.Name, Release: releaseOf(it.Metadata.Annotations, it.Metadata.Labels),
+			ExecutionID: it.Metadata.Labels[execLabel], Phase: it.Status.Phase, PhaseReason: it.Status.PhaseReason,
 			CurrentPrimary: it.Status.CurrentPrimary, TargetPrimary: it.Status.TargetPrimary,
 		})
 	}
