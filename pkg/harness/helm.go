@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -138,6 +139,16 @@ type Cluster struct {
 	// when zero.
 	ForwardReadyTimeout time.Duration
 
+	// ForceConflicts adds helm's --force-conflicts to every install
+	// (Helm 4 only: the flag does not exist in Helm 3). Helm 4 applies
+	// manifests server-side, so a field another manager has since
+	// written — spec.replicas, after sleep scaled a lane to 0 under
+	// the "gemaal" field manager — is a conflict and the upgrade fails
+	// instead of restoring it; with the flag helm takes the field back.
+	// Set it from HelmSupportsForceConflicts; gemaalctl does so in lane
+	// mode.
+	ForceConflicts bool
+
 	// forwardStart starts a kind tier port-forward's subprocess;
 	// execForwardStart (a real kubectl) when nil. Tests script this
 	// seam the way stubRunner scripts kubectl — Run and Output on the
@@ -257,6 +268,10 @@ func (c *Cluster) Install(ctx context.Context, namespace string, in Install) err
 		argv = append(argv, "--version", in.Version)
 	}
 
+	if c.ForceConflicts {
+		argv = append(argv, "--force-conflicts")
+	}
+
 	if len(labels) > 0 {
 		argv = append(argv, "--labels", strings.Join(labels, ","))
 	}
@@ -270,6 +285,24 @@ func (c *Cluster) Install(ctx context.Context, namespace string, in Install) err
 	}
 
 	return c.runner().Run(ctx, argv...)
+}
+
+// HelmSupportsForceConflicts reports whether the helm on PATH is Helm 4
+// or newer, the versions that have --force-conflicts (and server-side
+// apply to conflict in). Any failure to tell reads as "no": an older
+// helm applies client-side with a three-way merge that re-asserts
+// chart-set fields on its own, so omitting the flag is the safe error.
+func (c *Cluster) HelmSupportsForceConflicts(ctx context.Context) bool {
+	out, err := c.runner().Output(ctx, "helm", "version", "--template", "{{.Version}}")
+	if err != nil {
+		return false
+	}
+
+	major, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimSpace(out), "v"), ".")
+
+	n, err := strconv.Atoi(major)
+
+	return err == nil && n >= 4
 }
 
 // Uninstall removes one release, waiting for its resources to go. A

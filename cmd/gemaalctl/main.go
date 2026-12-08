@@ -1,5 +1,7 @@
 // Command gemaalctl is the human/CI face of gemaal.
 //
+//   - sleep / wake: an employee lane's idle switch — workloads to zero and
+//     CloudNativePG hibernation, then back (see pkg/harness/sleep.go).
 //   - whoami / install / uninstall: tenant resolution (identity evidence
 //     chain → email → slug → personal namespace; see pkg/identity and
 //     pkg/harness) and client-side helm installs stamped with the gemaal
@@ -105,6 +107,8 @@ func newCommand() *cli.Command {
 			installCommand(),
 			uninstallCommand(),
 			decommissionCommand(),
+			sleepCommand(),
+			wakeCommand(),
 			{
 				Name:  "plan",
 				Usage: "ask the service what housekeeping would do right now (no side effects)",

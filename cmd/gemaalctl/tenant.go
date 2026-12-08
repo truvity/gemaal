@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/urfave/cli/v3"
@@ -67,6 +68,22 @@ func tenantFlags() []cli.Flag {
 			Usage:   "personal namespace template, e.g. emp-{slug}",
 			Sources: cli.EnvVars("GEMAAL_PERSONAL_NAMESPACE"),
 		},
+		&cli.BoolFlag{
+			Name: "lanes",
+			Usage: "lane mode: release <app>-<lane>, and the shared test namespace when one is configured " +
+				"(gemaal.yaml lanes; GEMAAL_LANES=false turns it off for one run)",
+			Sources: cli.EnvVars(harness.EnvLanes),
+		},
+		&cli.StringFlag{
+			Name:    "lane",
+			Usage:   "the lane (emp-<slug> or ci-<run id>); default: CI run id, else the identity's emp-<slug>",
+			Sources: cli.EnvVars(harness.EnvLane),
+		},
+		&cli.StringFlag{
+			Name:    "test-namespace",
+			Usage:   "the installation's shared <vendor>-<project>-<customer>-test namespace (lane mode only)",
+			Sources: cli.EnvVars(harness.EnvTestNamespace),
+		},
 		&cli.StringFlag{
 			Name:    "config",
 			Usage:   "gemaal.yaml path (optional file)",
@@ -94,6 +111,9 @@ func tenantOptions(cmd *cli.Command) (harness.Options, *gemaalcfg.Config, error)
 		Release:           cmd.String("release"),
 		App:               cmd.String("app"),
 		PersonalNamespace: cmd.String("personal-namespace"),
+		Lanes:             cmd.Bool("lanes"),
+		Lane:              cmd.String("lane"),
+		TestNamespace:     cmd.String("test-namespace"),
 		Config:            cfg,
 		IdentityRunner:    newRunner(),
 	}, cfg, nil
@@ -147,10 +167,12 @@ func whoamiCommand() *cli.Command {
 				say(w, "namespace: (unresolved: %v)\n", nsErr)
 			} else {
 				say(w, "namespace: %s\n", ns)
-				say(w, "tier:      %s\n", harness.TierForNamespace(ns))
+
+				lane := printLane(ctx, w, opts)
+				say(w, "tier:      %s\n", harness.Tier(ns, lane))
 			}
 
-			if release, relErr := harness.ResolveRelease(opts); relErr != nil {
+			if release, relErr := harness.ResolveReleaseContext(ctx, opts); relErr != nil {
 				say(w, "release:   (unresolved: %v)\n", relErr)
 			} else {
 				say(w, "release:   %s\n", release)
@@ -159,6 +181,33 @@ func whoamiCommand() *cli.Command {
 			return nil
 		},
 	}
+}
+
+// printLane shows the lane when lane mode is on, and returns it ("" when
+// lane mode is off or the lane is unresolved — whoami reports, it does not
+// fail).
+func printLane(ctx context.Context, w io.Writer, opts harness.Options) string {
+	on, err := opts.LanesEnabled()
+	if err != nil {
+		say(w, "lane:      (%v)\n", err)
+
+		return ""
+	}
+
+	if !on {
+		return ""
+	}
+
+	lane, err := harness.ResolveLane(ctx, opts)
+	if err != nil {
+		say(w, "lane:      (unresolved: %v)\n", err)
+
+		return ""
+	}
+
+	say(w, "lane:      %s\n", lane)
+
+	return lane
 }
 
 // printSlug shows the resolver's view of the caller, without failing
@@ -287,6 +336,10 @@ func installCommand() *cli.Command {
 
 			cluster := &harness.Cluster{Kubecontext: opts.Kubecontext, Kubeconfig: opts.Kubeconfig, Runner: runner}
 
+			if tenant.Lane != "" {
+				prepareLaneInstall(ctx, cmd, cluster, tenant)
+			}
+
 			infra, db := cmd.String("infra-chart"), cmd.String("db-chart")
 
 			if infra != "" || db != "" {
@@ -319,6 +372,33 @@ func installCommand() *cli.Command {
 
 			return nil
 		},
+	}
+}
+
+// prepareLaneInstall readies a lane for an install into it: a sleeping
+// employee lane is woken first — its database must be up for the
+// release's migrations, and its workloads re-run the new version rather
+// than being left at zero — and helm is told to force the replicas it
+// owns back (Helm 4 server-side apply would otherwise conflict with the
+// "gemaal" field manager that scaled them). CI lanes never sleep, so
+// they skip the wake. A wake that cannot be attempted (RBAC, say) is a
+// warning, not a failure: the helm upgrade is what the caller asked for.
+func prepareLaneInstall(ctx context.Context, cmd *cli.Command, cluster *harness.Cluster, tenant harness.Tenant) {
+	cluster.ForceConflicts = cluster.HelmSupportsForceConflicts(ctx)
+
+	if harness.TierForLane(tenant.Lane) != harness.TierEmployee {
+		return
+	}
+
+	report, err := cluster.WakeLane(ctx, tenant.Namespace, tenant.Lane)
+	if err != nil {
+		say(cmd.Root().ErrWriter, "warning: waking lane %s before the install: %v\n", tenant.Lane, err)
+
+		return
+	}
+
+	if len(report.Changed) > 0 {
+		say(cmd.Root().Writer, "woke lane %s: %s\n", tenant.Lane, strings.Join(report.Changed, " "))
 	}
 }
 
@@ -450,6 +530,72 @@ func uninstallCommand() *cli.Command {
 			}
 
 			say(cmd.Root().Writer, "uninstalled %s (and its -infra and -db members, where present)\n", tenant)
+
+			return nil
+		},
+	}
+}
+
+// sleepCommand and wakeCommand are the lane's idle switch: sleep scales
+// the lane's workloads to zero (replicas recorded) and hibernates its
+// CloudNativePG Clusters; wake undoes exactly that. Both are idempotent
+// and touch only the resolved lane's releases in the resolved namespace.
+func sleepCommand() *cli.Command {
+	return laneCommand("sleep",
+		"put the lane to sleep: scale its workloads to 0 (replicas recorded in the replicas-before-sleep annotation) "+
+			"and hibernate its CloudNativePG Clusters; nothing is deleted",
+		"slept", (*harness.Cluster).SleepLane)
+}
+
+func wakeCommand() *cli.Command {
+	return laneCommand("wake",
+		"wake the lane: resume its CloudNativePG Clusters and restore its workloads' recorded replicas",
+		"woke", (*harness.Cluster).WakeLane)
+}
+
+func laneCommand(
+	name, usage, verb string,
+	op func(*harness.Cluster, context.Context, string, string) (harness.LaneReport, error),
+) *cli.Command {
+	return &cli.Command{
+		Name:  name,
+		Usage: usage,
+		Flags: tenantFlags(),
+		Action: func(ctx context.Context, cmd *cli.Command) error {
+			opts, _, err := tenantOptions(cmd)
+			if err != nil {
+				return err
+			}
+
+			namespace, lane, err := harness.ResolveLaneNamespace(ctx, opts)
+			if err != nil {
+				return err
+			}
+
+			cluster := &harness.Cluster{Kubecontext: opts.Kubecontext, Kubeconfig: opts.Kubeconfig, Runner: newRunner()}
+
+			report, err := op(cluster, ctx, namespace, lane)
+
+			w := cmd.Root().Writer
+
+			for _, ref := range report.Changed {
+				say(w, "%s %s\n", verb, ref)
+			}
+
+			for _, ref := range report.Unchanged {
+				say(w, "unchanged %s\n", ref)
+			}
+
+			if err != nil {
+				return err
+			}
+
+			if len(report.Changed)+len(report.Unchanged) == 0 {
+				say(w, "%s: nothing of lane %s in namespace %s\n", name, lane, namespace)
+			} else {
+				say(w, "%s lane %s in %s: %d changed, %d unchanged\n",
+					name, lane, namespace, len(report.Changed), len(report.Unchanged))
+			}
 
 			return nil
 		},
