@@ -212,6 +212,14 @@ func (s Suite) run(ctx context.Context, m TestMain) (int, error) {
 		defer claim.Release(context.WithoutCancel(ctx))
 	}
 
+	// A slept employee lane is woken before anything else looks at it —
+	// including a run that deploys nothing (SKIP_DEPLOY reuses the
+	// standing releases, which would otherwise be at zero with their
+	// database hibernated). A no-op for every other tenant.
+	if err := cluster.PrepareLane(ctx, tenant.Namespace, tenant.Lane); err != nil {
+		return 1, err
+	}
+
 	// Janitor duty while we hold a lane ourselves: clean exits delete
 	// their own lease, but SIGKILL'd runs leave theirs behind forever,
 	// and shared CI namespaces accumulate them without bound. Hour-cold
@@ -259,7 +267,10 @@ func (s Suite) claimWithAllocation(ctx context.Context, cluster *Cluster, tenant
 		switch {
 		case err == nil:
 			return claim, tenant, nil
-		case !errors.As(err, &held), !releaseAllocatable(s.Options), attempt >= maxAllocationAttempts:
+		// A lane's release name IS the lane's: a "-2" would be no release
+		// of it (sleep, wake and the sweeps would never find it), so
+		// contention in lane mode fails naming the holder.
+		case !errors.As(err, &held), tenant.Lane != "", !releaseAllocatable(s.Options), attempt >= maxAllocationAttempts:
 			return nil, tenant, err
 		}
 

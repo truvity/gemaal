@@ -3,10 +3,12 @@ package harness
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -18,10 +20,21 @@ import (
 // every write with its field manager, so tests assert on the state the
 // commands leave behind, not just on argv.
 type fakeKube struct {
-	objs   map[string]*fakeObj // "deployment/name", "cluster/name"
-	noCNPG bool
-	writes []string
-	failOn string // a write containing this text fails
+	objs    map[string]*fakeObj // "deployment/name", "cluster/name"
+	secrets map[string]*fakeSecret
+	noCNPG  bool
+	cnpgErr error // the CNPG discovery fails with this (not "not found")
+	writes  []string
+	reads   []string
+	failOn  string // a write containing this text fails
+}
+
+// fakeSecret is a helm release Secret: its name label is the release.
+type fakeSecret struct {
+	name    string
+	release string
+	version int
+	labels  map[string]string
 }
 
 type fakeObj struct {
@@ -33,7 +46,53 @@ type fakeObj struct {
 	annotations map[string]string
 }
 
-func newFakeKube() *fakeKube { return &fakeKube{objs: map[string]*fakeObj{}} }
+func newFakeKube() *fakeKube {
+	return &fakeKube{objs: map[string]*fakeObj{}, secrets: map[string]*fakeSecret{}}
+}
+
+// release adds a helm release Secret (one revision of it).
+func (f *fakeKube) release(release string, version int) *fakeSecret {
+	sec := &fakeSecret{
+		name: fmt.Sprintf("sh.helm.release.v1.%s.v%d", release, version), release: release, version: version,
+		labels: map[string]string{"owner": "helm", "name": release, "version": fmt.Sprint(version)},
+	}
+	f.secrets[sec.name] = sec
+
+	return sec
+}
+
+func (f *fakeKube) secretList() string {
+	var names []string
+	for n := range f.secrets {
+		names = append(names, n)
+	}
+
+	sort.Strings(names)
+
+	items := []any{}
+
+	for _, n := range names {
+		sec := f.secrets[n]
+		items = append(items, map[string]any{"metadata": map[string]any{"name": sec.name, "labels": sec.labels}})
+	}
+
+	b, _ := json.Marshal(map[string]any{"kind": "List", "items": items})
+
+	return string(b)
+}
+
+// newest is the newest revision's Secret of a release.
+func (f *fakeKube) newest(release string) *fakeSecret {
+	var best *fakeSecret
+
+	for _, sec := range f.secrets {
+		if sec.release == release && (best == nil || sec.version > best.version) {
+			best = sec
+		}
+	}
+
+	return best
+}
 
 func (f *fakeKube) put(kind, name, release string, replicas int32) *fakeObj {
 	o := &fakeObj{kind: kind, name: name, release: release, annotations: map[string]string{}}
@@ -104,15 +163,23 @@ func (f *fakeKube) Output(_ context.Context, argv ...string) (string, error) {
 		return "", fmt.Errorf("fakeKube: unexpected %v", argv)
 	}
 
+	f.reads = append(f.reads, strings.Join(argv, " "))
+
 	switch {
-	case argv[1] == "get" && argv[2] == "deployments,statefulsets":
-		return f.list("Deployment", "StatefulSet"), nil
-	case argv[1] == "api-resources":
-		if f.noCNPG {
-			return "", nil
+	case argv[1] == "get" && argv[2] == "--raw":
+		switch {
+		case f.cnpgErr != nil:
+			return "", f.cnpgErr
+		case f.noCNPG:
+			return "", errors.New("kubectl get --raw /apis/postgresql.cnpg.io/v1: exit status 1: " +
+				"Error from server (NotFound): the server could not find the requested resource")
 		}
 
-		return "backups.postgresql.cnpg.io\nclusters.postgresql.cnpg.io\n", nil
+		return "{}", nil
+	case argv[1] == "get" && argv[2] == "secrets":
+		return f.secretList(), nil
+	case argv[1] == "get" && argv[2] == "deployments,statefulsets":
+		return f.list("Deployment", "StatefulSet"), nil
 	case argv[1] == "get" && argv[2] == "clusters.postgresql.cnpg.io":
 		return f.list("Cluster"), nil
 	}
@@ -126,11 +193,33 @@ func (f *fakeKube) Run(_ context.Context, argv ...string) error {
 		return fmt.Errorf("fakeKube: injected failure on %s", joined)
 	}
 
+	if argv[1] == "wait" {
+		f.writes = append(f.writes, joined)
+
+		return nil
+	}
+
 	if !strings.Contains(joined, "--field-manager=gemaal") {
 		return fmt.Errorf("fakeKube: write without the gemaal field manager: %s", joined)
 	}
 
 	switch argv[1] {
+	case "label":
+		sec, ok := f.secrets[argv[3]]
+		if !ok {
+			return fmt.Errorf("fakeKube: no secret %s", argv[3])
+		}
+
+		for _, a := range argv[4:] {
+			switch {
+			case strings.HasPrefix(a, "-"):
+			case strings.HasSuffix(a, "-"):
+				delete(sec.labels, strings.TrimSuffix(a, "-"))
+			case strings.Contains(a, "="):
+				k, v, _ := strings.Cut(a, "=")
+				sec.labels[k] = v
+			}
+		}
 	case "annotate":
 		ref := argv[2]
 		if i := strings.Index(ref, "/"); i >= 0 && strings.Contains(ref[:i], ".") {
@@ -211,10 +300,24 @@ func laneKube() *fakeKube {
 	f.put("Cluster", "platform-pg", "platform", 0) // the namespace's shared cluster
 	f.put("Deployment", "unowned", "", 1)
 
+	// helm release Secrets: two revisions of the app (the newest carries
+	// the ledger), the infra and db releases, and the others'.
+	f.release("wallet-emp-jdoe", 1)
+	f.release("wallet-emp-jdoe", 2)
+	f.release("wallet-emp-jdoe-infra", 1)
+	f.release("wallet-emp-jdoe-db", 1)
+	f.release("wallet-emp-jane", 1)
+	f.release("wallet-ci-5", 1)
+	f.release("wallet", 1)
+
 	return f
 }
 
-func newSleepCluster(f *fakeKube) *Cluster { return &Cluster{Runner: f} }
+var testNow = time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+
+func newSleepCluster(f *fakeKube) *Cluster {
+	return &Cluster{Runner: f, clock: func() time.Time { return testNow }}
+}
 
 func TestSleepScalesToZeroAndRecordsReplicas(t *testing.T) {
 	f := laneKube()
@@ -224,7 +327,12 @@ func TestSleepScalesToZeroAndRecordsReplicas(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.ElementsMatch(t,
-		[]string{"deployment/wallet-api", "deployment/wallet-worker", "statefulset/wallet-emp-jdoe-infra-queue", "cluster/wallet-emp-jdoe-infra-pg"},
+		[]string{
+			"deployment/wallet-api", "deployment/wallet-worker", "statefulset/wallet-emp-jdoe-infra-queue", "cluster/wallet-emp-jdoe-infra-pg",
+			// the hold, on the newest Secret of each of the lane's releases
+			"secret/sh.helm.release.v1.wallet-emp-jdoe.v2", "secret/sh.helm.release.v1.wallet-emp-jdoe-infra.v1",
+			"secret/sh.helm.release.v1.wallet-emp-jdoe-db.v1",
+		},
 		report.Changed)
 	assert.Empty(t, report.Unchanged)
 
@@ -293,7 +401,7 @@ func TestSleepIsIdempotent(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Empty(t, report.Changed)
-	assert.Len(t, report.Unchanged, 4)
+	assert.Len(t, report.Unchanged, 7)
 	assert.Len(t, f.writes, writes, "a second sleep writes nothing")
 
 	// ... and in particular it does not overwrite the record with a 0.
@@ -309,7 +417,7 @@ func TestWakeRestoresAndClears(t *testing.T) {
 
 	report, err := c.WakeLane(context.Background(), "ns-test", testLane)
 	require.NoError(t, err)
-	assert.Len(t, report.Changed, 4)
+	assert.Len(t, report.Changed, 7) // 3 workloads, 1 database, 3 holds
 
 	assert.EqualValues(t, 2, f.replicas("deployment/wallet-api"))
 	assert.EqualValues(t, 1, f.replicas("deployment/wallet-worker"))
@@ -424,7 +532,7 @@ func TestSleepWithoutCNPGInstalledSkipsDatabases(t *testing.T) {
 
 	report, err := newSleepCluster(f).SleepLane(context.Background(), "ns-test", testLane)
 	require.NoError(t, err)
-	assert.Len(t, report.Changed, 3)
+	assert.Len(t, report.Changed, 6)
 	assert.NotContains(t, f.objs["cluster/wallet-emp-jdoe-infra-pg"].annotations, "cnpg.io/hibernation")
 }
 
@@ -452,7 +560,9 @@ func TestSleepWritesAreAllUnderTheGemaalFieldManager(t *testing.T) {
 	require.NotEmpty(t, f.writes)
 
 	for _, w := range f.writes {
-		assert.Contains(t, w, "--field-manager=gemaal")
+		if !strings.HasPrefix(w, "kubectl wait ") { // read-only: no field to own
+			assert.Contains(t, w, "--field-manager=gemaal")
+		}
 	}
 
 	// Scaling goes through the scale subresource, never a spec patch.
@@ -511,42 +621,4 @@ func TestUnsetReplicasDefaultToOne(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, ws, 1)
 	assert.EqualValues(t, 1, ws[0].Replicas)
-}
-
-func TestForceConflictsRidesTheInstall(t *testing.T) {
-	s := &stubRunner{}
-	c := &Cluster{Runner: s, ForceConflicts: true}
-
-	require.NoError(t, c.Install(context.Background(), "ns-test", Install{Release: "wallet-emp-jdoe", Chart: "chart.tgz"}))
-	require.Len(t, s.joined(), 1)
-	assert.Contains(t, s.joined()[0], "helm upgrade --install wallet-emp-jdoe chart.tgz")
-	assert.Contains(t, s.joined()[0], "--force-conflicts")
-
-	s = &stubRunner{}
-	c = &Cluster{Runner: s}
-
-	require.NoError(t, c.Install(context.Background(), "ns-test", Install{Release: "wallet-emp-jdoe", Chart: "chart.tgz"}))
-	assert.NotContains(t, s.joined()[0], "--force-conflicts", "off by default: Helm 3 has no such flag")
-}
-
-func TestHelmSupportsForceConflicts(t *testing.T) {
-	for out, want := range map[string]bool{
-		"v4.3.0":       true,
-		"v4.0.0-rc.1":  true,
-		"v3.18.4":      false,
-		"v3.13.0+gabc": false,
-		"":             false,
-		"garbage":      false,
-		"v10.0.0":      true,
-	} {
-		s := &stubRunner{}
-		s.on("helm version", out, nil)
-
-		assert.Equal(t, want, (&Cluster{Runner: s}).HelmSupportsForceConflicts(context.Background()), out)
-	}
-
-	s := &stubRunner{}
-	s.on("helm version", "v4.3.0", nil)
-	_ = (&Cluster{Runner: s}).HelmSupportsForceConflicts(context.Background())
-	assert.Equal(t, []string{"helm version --template {{.Version}}"}, s.joined())
 }

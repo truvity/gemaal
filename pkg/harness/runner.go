@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -45,16 +46,42 @@ func (r ExecRunner) Run(ctx context.Context, argv ...string) error {
 	return nil
 }
 
-// Output implements Runner.
+// Output implements Runner. Stderr still streams through; its tail is
+// also folded into the error, so a caller can tell "not found" from "not
+// allowed" without parsing the terminal.
 func (r ExecRunner) Output(ctx context.Context, argv ...string) (string, error) {
-	var stdout bytes.Buffer
+	var (
+		stdout bytes.Buffer
+		tail   tailBuffer
+	)
 
 	cmd := r.command(ctx, argv)
 	cmd.Stdout = &stdout
+	cmd.Stderr = io.MultiWriter(os.Stderr, &tail)
 
 	if err := cmd.Run(); err != nil {
+		if msg := strings.TrimSpace(tail.String()); msg != "" {
+			return stdout.String(), fmt.Errorf("%s: %w: %s", strings.Join(argv, " "), err, msg)
+		}
+
 		return stdout.String(), fmt.Errorf("%s: %w", strings.Join(argv, " "), err)
 	}
 
 	return stdout.String(), nil
 }
+
+// tailBuffer keeps the last tailMax bytes written to it.
+type tailBuffer struct{ b []byte }
+
+const tailMax = 2048
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.b = append(t.b, p...)
+	if len(t.b) > tailMax {
+		t.b = t.b[len(t.b)-tailMax:]
+	}
+
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string { return string(t.b) }

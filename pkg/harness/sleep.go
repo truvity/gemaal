@@ -16,7 +16,7 @@ import (
 // scale to zero and its database is hibernated, so nothing runs and
 // nothing is lost, and WAKE brings it back as it was. CI lanes keep
 // their delete — this is the library half; WHEN a lane sleeps is the
-// service's sweep, not this file.
+// service's sweep, not this file. Only employee lanes sleep.
 //
 // The contract, in one place so the service half and any reviewer read
 // the same thing:
@@ -26,6 +26,17 @@ import (
 //     meta.helm.sh/release-name annotation, else the
 //     app.kubernetes.io/instance label (releaseOf). Another lane's
 //     objects, and objects of no release, are never touched.
+//   - HOLD: the engine (v0.27) knows nothing of sleep. It expires a tenant
+//     on its release's age and only a keep-until label on the newest
+//     release Secret (or a claim Lease) holds it, so sleep FIRST stamps
+//     <labelDomain>/keep-until = now + SleepHold (7 days by default) on
+//     the newest Secret of every release of the lane — never shortening a
+//     hold a person set, marked with <labelDomain>/sleep-hold=true when it
+//     is ours. Without that hold a slept lane is deleted at the next TTL
+//     tick, data included. Until the engine learns to sleep idle lanes
+//     instead of deleting them (INF-2365), the hold is the ONLY reason a
+//     slept lane's data survives. If the hold cannot be written, nothing
+//     is slept.
 //   - Sleep records each workload's current replicas in the annotation
 //     <labelDomain>/replicas-before-sleep (gemaal.io by default), then
 //     scales it to 0 through the scale subresource with field manager
@@ -33,21 +44,35 @@ import (
 //     leaves a workload recorded, never silently lost.
 //   - A workload already at 0 is skipped (it is asleep, or was never
 //     running): the first sleep's record is never overwritten by a 0.
-//   - Wake restores the recorded replicas through the same scale
-//     subresource and then removes the annotation (scale first: an
-//     interrupted wake is retried by the next one). A workload that
-//     already runs again — a helm upgrade restored it — only loses the
-//     stale annotation.
 //   - A CloudNativePG Cluster of the lane (a Cluster whose release is in
 //     the lane, or named <release>-pg for a release in the lane — the
 //     "<component>-<lane>-infra-pg" pattern) is hibernated with the
 //     cnpg.io/hibernation=on annotation (CNPG 1.30: pods are deleted,
-//     PVCs kept) and resumed by removing it. Nothing is deleted.
+//     PVCs kept) AFTER every workload has scaled down — and not at all if
+//     one failed to.
+//   - Wake resumes the database FIRST: it REMOVES the hibernation
+//     annotation (not "off") and waits for the Cluster to be Ready; only
+//     then does it restore the recorded replicas (scale first, then drop
+//     the record, so an interrupted wake is simply run again). If the
+//     database did not come back, no workload is scaled up. A workload
+//     that already runs again — a helm upgrade restored it — only loses
+//     its stale record.
+//   - Wake also replaces the sleep hold with a short WakeHold (24 hours by
+//     default): the engine's clock is the release's last helm activity,
+//     which a wake is not, so removing the hold outright would hand a
+//     freshly woken lane to the next TTL tick. An install (a new release
+//     revision, whose ledger is stamped afresh) supersedes it.
 //   - Both are idempotent: running either twice changes nothing the
 //     second time.
+//   - Workloads scaled by an autoscaler other than the scale subresource's
+//     owner (a KEDA ScaledObject, an HPA) are not special-cased: the
+//     autoscaler writes the same replicas field and will scale a slept
+//     workload back up. Pause or remove the autoscaler's scaling for a
+//     lane that sleeps (KEDA: the autoscaling.keda.sh/paused-replicas
+//     annotation on the ScaledObject).
 //
-// helm upgrade of a sleeping lane: see Cluster.ForceConflicts and
-// gemaalctl install, which wakes the lane before it upgrades.
+// helm upgrade of a sleeping lane: see lane_install.go (Cluster.Install
+// wakes the lane first and, on Helm 4, forces conflicts).
 
 // AnnotationReplicasBeforeSleep is the annotation key (under the label
 // domain) that records a sleeping workload's replicas.
@@ -73,8 +98,8 @@ const cnpgClusterResource = "clusters.postgresql.cnpg.io"
 const cnpgAPIGroup = "postgresql.cnpg.io"
 
 // LaneReport says what a sleep or wake did, per object ("deployment/x",
-// "statefulset/y", "cluster/z"): Changed were written, Unchanged were
-// already in the wanted state.
+// "statefulset/y", "cluster/z", "secret/w" for a hold): Changed were
+// written, Unchanged were already in the wanted state.
 type LaneReport struct {
 	Changed   []string
 	Unchanged []string
@@ -89,17 +114,18 @@ func (c *Cluster) ReplicasBeforeSleepKey() string {
 	return c.labelDomain() + "/" + AnnotationReplicasBeforeSleep
 }
 
-// SleepLane puts a lane to sleep: workloads to zero (replicas recorded
-// in the annotation), the lane's CNPG Clusters hibernated. Idempotent.
-// It keeps going past one object's failure — sleeping most of a lane
-// beats sleeping none of it — and returns every failure joined.
+// SleepLane puts an employee lane to sleep: the keep-until hold first,
+// then the workloads to zero (replicas recorded in the annotation), then,
+// if every workload went down, the lane's CNPG Clusters hibernated.
+// Idempotent. It keeps going past one workload's failure — sleeping most
+// of a lane beats sleeping none of it — and returns every failure joined.
 func (c *Cluster) SleepLane(ctx context.Context, namespace, lane string) (LaneReport, error) {
 	return c.laneOp(ctx, namespace, lane, true)
 }
 
-// WakeLane is the inverse: the CNPG Clusters resume first (the database
-// must be coming up before the applications that want it), then each
-// workload gets its recorded replicas back. Idempotent; a lane that
+// WakeLane is the inverse: the CNPG Clusters resume first and are waited
+// for (the database must be up before the applications that want it), then
+// each workload gets its recorded replicas back. Idempotent; a lane that
 // never slept is a no-op.
 func (c *Cluster) WakeLane(ctx context.Context, namespace, lane string) (LaneReport, error) {
 	return c.laneOp(ctx, namespace, lane, false)
@@ -112,6 +138,10 @@ func (c *Cluster) laneOp(ctx context.Context, namespace, lane string, sleep bool
 		return report, err
 	}
 
+	if TierForLane(lane) != TierEmployee {
+		return report, fmt.Errorf("lane %q does not sleep: only employee (emp-) lanes do; CI lanes are deleted", lane)
+	}
+
 	if err := validName(namespace, "namespace", MaxNamespaceLen); err != nil {
 		return report, err
 	}
@@ -121,32 +151,94 @@ func (c *Cluster) laneOp(ctx context.Context, namespace, lane string, sleep bool
 		return report, err
 	}
 
-	clusters, err := c.laneClusters(ctx, namespace, lane)
-	if err != nil {
-		return report, err
+	// A database that cannot be listed is not a reason to leave the
+	// workloads alone: keep the error, carry on without databases.
+	clusters, clusterErr := c.laneClusters(ctx, namespace, lane)
+
+	var errs []error
+
+	if clusterErr != nil {
+		errs = append(errs, clusterErr)
+	}
+
+	if sleep {
+		return report, errors.Join(append(errs, c.sleep(ctx, namespace, lane, workloads, clusters, &report)...)...)
+	}
+
+	return report, errors.Join(append(errs, c.wake(ctx, namespace, lane, workloads, clusters, &report)...)...)
+}
+
+func (c *Cluster) sleep(
+	ctx context.Context, namespace, lane string, workloads []workload, clusters []cnpgCluster, report *LaneReport,
+) []error {
+	// The hold goes on BEFORE anything stops: a slept lane the engine may
+	// delete is worse than one left running.
+	if err := c.holdLane(ctx, namespace, lane, report); err != nil {
+		return []error{fmt.Errorf("hold lane %s before sleeping it (nothing was stopped): %w", lane, err)}
 	}
 
 	var errs []error
 
-	if sleep {
-		for i := range workloads {
-			errs = append(errs, c.sleepWorkload(ctx, namespace, workloads[i], &report))
-		}
-
-		for _, cl := range clusters {
-			errs = append(errs, c.hibernate(ctx, namespace, cl, &report))
-		}
-	} else {
-		for _, cl := range clusters {
-			errs = append(errs, c.resume(ctx, namespace, cl, &report))
-		}
-
-		for i := range workloads {
-			errs = append(errs, c.wakeWorkload(ctx, namespace, workloads[i], &report))
+	for i := range workloads {
+		if err := c.sleepWorkload(ctx, namespace, workloads[i], report); err != nil {
+			errs = append(errs, err)
 		}
 	}
 
-	return report, errors.Join(errs...)
+	// A database goes down only when everything that connects to it has.
+	if len(errs) > 0 {
+		return append(errs, errors.New("databases left running: a workload did not scale down"))
+	}
+
+	for _, cl := range clusters {
+		if err := c.hibernate(ctx, namespace, cl, report); err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	return errs
+}
+
+func (c *Cluster) wake(
+	ctx context.Context, namespace, lane string, workloads []workload, clusters []cnpgCluster, report *LaneReport,
+) []error {
+	var errs []error
+
+	// A lane none of whose workloads is recorded is not (or no longer)
+	// asleep: a Cluster there is only waited for when this very call
+	// resumed it.
+	asleep := false
+
+	for i := range workloads {
+		asleep = asleep || workloads[i].hasNote
+	}
+
+	for _, cl := range clusters {
+		if err := c.resume(ctx, namespace, cl, asleep, report); err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	// No workload comes up against a database that did not.
+	if len(errs) > 0 {
+		return append(errs, errors.New("workloads left asleep: a database did not resume"))
+	}
+
+	for i := range workloads {
+		if err := c.wakeWorkload(ctx, namespace, workloads[i], report); err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	if len(errs) > 0 {
+		return errs
+	}
+
+	if err := c.releaseHold(ctx, namespace, lane, report); err != nil {
+		errs = append(errs, fmt.Errorf("replace the sleep hold of lane %s: %w", lane, err))
+	}
+
+	return errs
 }
 
 // workload is the slice of a Deployment or StatefulSet that sleep and
@@ -293,26 +385,37 @@ type cnpgCluster struct {
 
 func (cl cnpgCluster) ref() string { return "cluster/" + cl.Name }
 
+// isNotFound reports whether a kubectl error says the thing is not there
+// (ExecRunner folds kubectl's stderr into the error).
+func isNotFound(err error) bool {
+	msg := err.Error()
+
+	return strings.Contains(msg, "NotFound") || strings.Contains(msg, "the server could not find the requested resource")
+}
+
 // laneClusters lists the lane's CloudNativePG Clusters: those whose
 // helm release is in the lane, and those named "<release>-pg" for a
 // release in the lane (the "<component>-<lane>-infra-pg" pattern).
-// Nothing is returned, and nothing asked of the API server beyond
-// discovery, when CloudNativePG is not installed.
+//
+// CloudNativePG is probed with a raw GET of its own API group, which
+// unlike `kubectl api-resources` is not failed by an unrelated broken
+// aggregated API. Not found means CNPG is not installed: no databases, no
+// error. Any other failure is returned for the caller to join with the
+// rest, not to stop on.
 func (c *Cluster) laneClusters(ctx context.Context, namespace, lane string) ([]cnpgCluster, error) {
-	groups, err := c.runner().Output(ctx,
-		c.kubectlArgs("api-resources", "--api-group="+cnpgAPIGroup, "--no-headers", "-o", "name")...)
+	_, err := c.runner().Output(ctx, c.kubectlArgs("get", "--raw", "/apis/"+cnpgAPIGroup+"/v1")...)
 	if err != nil {
-		return nil, fmt.Errorf("discover %s: %w", cnpgAPIGroup, err)
-	}
+		if isNotFound(err) {
+			return nil, nil
+		}
 
-	if !strings.Contains(groups, cnpgClusterResource) {
-		return nil, nil
+		return nil, fmt.Errorf("discover %s (databases of the lane left as they are): %w", cnpgAPIGroup, err)
 	}
 
 	out, err := c.runner().Output(ctx,
 		c.kubectlArgs("get", cnpgClusterResource, "-n", namespace, "-o", "json")...)
 	if err != nil {
-		return nil, fmt.Errorf("list CNPG clusters in %s: %w", namespace, err)
+		return nil, fmt.Errorf("list CNPG clusters in %s (databases of the lane left as they are): %w", namespace, err)
 	}
 
 	var list struct {
@@ -365,20 +468,33 @@ func (c *Cluster) hibernate(ctx context.Context, namespace string, cl cnpgCluste
 	return nil
 }
 
-func (c *Cluster) resume(ctx context.Context, namespace string, cl cnpgCluster, report *LaneReport) error {
-	if cl.Hibernation == "" {
+func (c *Cluster) resume(ctx context.Context, namespace string, cl cnpgCluster, asleep bool, report *LaneReport) error {
+	// An annotation of any value is removed — removed, never set to
+	// "off". A Cluster that carries none, in a lane still recorded as
+	// asleep, may be coming up from an interrupted wake: waited for too.
+	if cl.Hibernation == "" && !asleep {
 		report.unchanged(cl.ref())
 
 		return nil
 	}
 
-	err := c.runner().Run(ctx, c.kubectlArgs("annotate", cnpgClusterResource+"/"+cl.Name, "-n", namespace,
-		CNPGHibernationAnnotation+"-", "--field-manager="+FieldManager)...)
-	if err != nil {
-		return fmt.Errorf("resume %s/%s: %w", namespace, cl.ref(), err)
+	if cl.Hibernation != "" {
+		err := c.runner().Run(ctx, c.kubectlArgs("annotate", cnpgClusterResource+"/"+cl.Name, "-n", namespace,
+			CNPGHibernationAnnotation+"-", "--field-manager="+FieldManager)...)
+		if err != nil {
+			return fmt.Errorf("resume %s/%s: %w", namespace, cl.ref(), err)
+		}
+
+		report.changed(cl.ref())
+	} else {
+		report.unchanged(cl.ref())
 	}
 
-	report.changed(cl.ref())
+	err := c.runner().Run(ctx, c.kubectlArgs("wait", "--for=condition=Ready", cnpgClusterResource+"/"+cl.Name,
+		"-n", namespace, "--timeout="+c.dbReadyTimeout().String())...)
+	if err != nil {
+		return fmt.Errorf("wait for %s/%s to be Ready after resuming it: %w", namespace, cl.ref(), err)
+	}
 
 	return nil
 }
