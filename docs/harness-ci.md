@@ -98,8 +98,17 @@ status names, once per `Cluster` value, and logs
 elapsed time. If the stall comes back, the install fails with a
 `CNPGProbeStallError` naming the node; there is no second deletion.
 
-It acts only in `ci-*` and `emp-*` namespaces (`TierForNamespace`) and
-logs `cnpg_probe_stall_refused` anywhere else. The runner's identity needs
+It acts only in `ci-*` and `emp-*` namespaces (`TierForNamespace`), or in
+a per-install `*-test` namespace when the release being installed ends in
+a lane suffix (`-ci-<digits>` or `-emp-<label>`; the tier comes from the
+lane), and logs `cnpg_probe_stall_refused` anywhere else. A `-test`
+namespace is shared by other lanes, so it acts only on the install's own
+Clusters: those rendered by `<release>`, `<release>-infra` or
+`<release>-db` (helm release annotation, else `app.kubernetes.io/instance`;
+a Cluster such as `<release>-infra-pg` comes from the `-infra` release) and
+not stamped with another lane's `gemaal.io/execution-id`. Another lane's
+Cluster is never acted on, even stalled. The runner's identity needs
 get/list on `clusters.postgresql.cnpg.io` and get/list/delete on pods in
-those namespaces; the chart's `rbac.cnpgProbeStall` renders exactly that.
+those namespaces (the Role is namespace-wide: the install scoping above is
+the harness's, not RBAC's); the chart's `rbac.cnpgProbeStall` renders exactly that.
 

@@ -65,7 +65,7 @@
             "enabled": { "type": "boolean" },
             "namespaces": {
               "type": "array",
-              "items": { "type": "string", "pattern": "^(ci|emp)-.+$" }
+              "items": { "type": "string", "pattern": "^((ci|emp)-.+|.+-test)$" }
             },
             "subjects": {
               "type": "array",
