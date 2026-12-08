@@ -194,10 +194,14 @@ refuse to sleep.
   wake is simply run again). If the database does not come back, no
   workload is scaled up. A workload that already runs is left alone and
   only loses its stale record. Wake also replaces sleep's hold with a
-  short one (`--hold`, 24 hours by default, `0` clears it): the engine's
+  short one (`--hold`, 14 hours by default, `0` clears it): the engine's
   clock is the last *helm* activity, which a wake is not, so removing the
   hold outright would hand a freshly woken lane to the next TTL tick. A
-  hold a person set is left alone. Both verbs are idempotent, act only on
+  hold a person set is left alone, and a wake of a lane that is not asleep
+  writes no hold. A helm install or upgrade writes a new release revision
+  whose Secret carries no keep-until, so it ends the hold by itself. The
+  engine reads the label per release with app over infra over db, and
+  treats a value that does not parse as a hold. Both verbs are idempotent, act only on
   employee lanes, and need lane mode.
 - **`helm upgrade` of a sleeping lane restores the replicas**, for every
   caller: the wake and the force live in `Cluster.Install` /

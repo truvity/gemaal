@@ -57,7 +57,7 @@ import (
 //     database did not come back, no workload is scaled up. A workload
 //     that already runs again — a helm upgrade restored it — only loses
 //     its stale record.
-//   - Wake also replaces the sleep hold with a short WakeHold (24 hours by
+//   - Wake also replaces the sleep hold with a short WakeHold (14 hours by
 //     default): the engine's clock is the release's last helm activity,
 //     which a wake is not, so removing the hold outright would hand a
 //     freshly woken lane to the next TTL tick. An install (a new release

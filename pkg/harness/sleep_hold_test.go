@@ -115,7 +115,7 @@ func TestWakeReplacesTheSleepHoldWithAShortOne(t *testing.T) {
 
 	for _, rel := range []string{"wallet-emp-jdoe", "wallet-emp-jdoe-infra", "wallet-emp-jdoe-db"} {
 		sec := f.newest(rel)
-		assert.Equal(t, stamp(24*time.Hour), sec.labels[keepKey], rel+": the engine's clock is helm activity, not wake")
+		assert.Equal(t, stamp(14*time.Hour), sec.labels[keepKey], rel+": the engine's clock is helm activity, not wake")
 		assert.NotContains(t, sec.labels, markKey, rel)
 	}
 

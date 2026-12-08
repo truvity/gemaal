@@ -31,7 +31,7 @@ const DefaultSleepHold = 7 * 24 * time.Hour
 // Cluster.WakeHold is unset: the engine's age is the last HELM activity,
 // which a wake is not, so a woken lane idle past the TTL would otherwise
 // be the next tick's deletion.
-const DefaultWakeHold = 24 * time.Hour
+const DefaultWakeHold = 14 * time.Hour
 
 // LabelSleepHold marks (under the label domain) a keep-until that sleep
 // wrote, so wake replaces only its own hold — never one a person set.
