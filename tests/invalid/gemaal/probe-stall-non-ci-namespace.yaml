@@ -1,0 +1,7 @@
+rbac:
+  cnpgProbeStall:
+    enabled: true
+    namespaces: [wallet-primary]
+    subjects:
+      - kind: Group
+        name: ci-runners

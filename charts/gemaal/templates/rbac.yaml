@@ -109,13 +109,13 @@ rules:
   - apiGroups: [""]
     resources: [pods]
     verbs: [get, list, delete]
-{{- range .namespaces }}
+{{- range .namespaces | uniq }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: {{ include "gemaal.fullname" $ }}-cnpg-probe-stall
-  namespace: {{ . }}
+  namespace: {{ . | quote }}
   labels:
     {{- include "gemaal.labels" $ | nindent 4 }}
 roleRef:

@@ -1,0 +1,7 @@
+rbac:
+  cnpgProbeStall:
+    enabled: true
+    namespaces: [ci-example-app]
+    subjects:
+      - kind: ServiceAccount
+        name: ci-runner

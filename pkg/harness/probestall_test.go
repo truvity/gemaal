@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -30,13 +31,19 @@ type stallRunner struct {
 	noAnnotation bool   // the Cluster carries only the app.kubernetes.io/instance label
 	labels       string // extra labels JSON members of the own Cluster, e.g. `"gemaal.io/execution-id":"ci-123"`
 	other        bool   // a stalled Cluster "other-pg" of ANOTHER release, same namespace
+	podUID       string // the uid `get pod` reports
+	currentUID   string // the uid the API server holds at delete time; podUID when empty
+	deleteErr    error  // returned AFTER the delete was accepted, like a lost response
+	podDelay     time.Duration
+	listHook     func(n int) error // called with the 1-based list call number
+	listCalls    int
 	deleted      []string
 	calls        []string
 	helmDone     chan struct{}
 }
 
 func newStallRunner(phase func() string) *stallRunner {
-	return &stallRunner{phase: phase, podLabel: "pg", release: "app-ci-1-db", helmDone: make(chan struct{})}
+	return &stallRunner{phase: phase, podLabel: "pg", release: "app-ci-1-db", podUID: "uid-1", helmDone: make(chan struct{})}
 }
 
 func (r *stallRunner) record(argv []string) string {
@@ -52,17 +59,11 @@ func (r *stallRunner) record(argv []string) string {
 func (r *stallRunner) Run(ctx context.Context, argv ...string) error {
 	joined := r.record(argv)
 
-	switch {
-	case strings.HasPrefix(joined, "helm "):
+	if strings.HasPrefix(joined, "helm ") {
 		<-ctx.Done()
 		close(r.helmDone)
 
 		return ctx.Err()
-	case strings.Contains(joined, " delete pod "):
-		i := indexOf(argv, "pod")
-		r.mu.Lock()
-		r.deleted = append(r.deleted, argv[i+1]+" "+argv[i+3])
-		r.mu.Unlock()
 	}
 
 	return nil
@@ -73,29 +74,95 @@ func (r *stallRunner) Output(_ context.Context, argv ...string) (string, error) 
 
 	switch {
 	case strings.Contains(joined, " get clusters.postgresql.cnpg.io "):
+		r.mu.Lock()
+		r.listCalls++
+		n := r.listCalls
+		hook := r.listHook
+		r.mu.Unlock()
+
+		if hook != nil {
+			if err := hook(n); err != nil {
+				return "", err
+			}
+		}
+
 		ann := fmt.Sprintf(`"annotations":{"meta.helm.sh/release-name":%q}`, r.release)
+		labels := r.labels
+
 		if r.noAnnotation {
 			ann = `"annotations":{}`
-			r.labels = fmt.Sprintf(`"app.kubernetes.io/instance":%q`, r.release)
+			labels = fmt.Sprintf(`"app.kubernetes.io/instance":%q`, r.release)
 		}
 
 		items := fmt.Sprintf(`{"metadata":{"name":"pg",%s,"labels":{%s}},`+
-			`"status":{"phase":%q,"currentPrimary":"pg-1"}}`, ann, r.labels, r.phase())
+			`"status":{"phase":%q,"currentPrimary":"pg-1"}}`, ann, labels, r.phase())
 		if r.other {
 			items += fmt.Sprintf(`,{"metadata":{"name":"other-pg","annotations":{"meta.helm.sh/release-name":"other-emp-abcde-db"}},`+
 				`"status":{"phase":%q,"currentPrimary":"other-1"}}`, stallPhase)
 		}
 
 		return `{"items":[` + items + `]}`, nil
-	case strings.Contains(joined, " get pod other-1 ") && strings.HasSuffix(joined, "-o json"):
-		return `{"metadata":{"labels":{"cnpg.io/cluster":"other-pg"}},"spec":{"nodeName":"i-0other"}}`, nil
-	case strings.Contains(joined, " get pod pg-1 ") && strings.HasSuffix(joined, "-o json"):
-		return fmt.Sprintf(`{"metadata":{"labels":{"cnpg.io/cluster":%q}},"spec":{"nodeName":"i-0abc"}}`, r.podLabel), nil
-	case strings.Contains(joined, " get pod pg-1 "):
+	case strings.Contains(joined, " get pod ") && strings.Contains(joined, "jsonpath") && strings.HasSuffix(joined, " -- pg-1"):
 		return "i-0abc", nil
+	case strings.Contains(joined, " get pod ") && strings.HasSuffix(joined, " -o json -- other-1"):
+		return `{"metadata":{"uid":"uid-other","labels":{"cnpg.io/cluster":"other-pg"}},"spec":{"nodeName":"i-0other"}}`, nil
+	case strings.Contains(joined, " get pod ") && strings.HasSuffix(joined, " -o json -- pg-1"):
+		if r.podDelay > 0 {
+			time.Sleep(r.podDelay)
+		}
+
+		return fmt.Sprintf(`{"metadata":{"uid":%q,"labels":{"cnpg.io/cluster":%q}},"spec":{"nodeName":"i-0abc"}}`,
+			r.podUID, r.podLabel), nil
+	case strings.Contains(joined, " delete --raw "):
+		return r.rawDelete(argv)
 	}
 
 	return "", nil
+}
+
+// rawDelete plays the API server for `kubectl delete --raw <uri> -f <body>`:
+// the uid precondition in the DeleteOptions must match the pod's current
+// uid, else 409.
+func (r *stallRunner) rawDelete(argv []string) (string, error) {
+	uri := argv[indexOf(argv, "--raw")+1]
+	body, err := os.ReadFile(argv[indexOf(argv, "-f")+1])
+
+	if err != nil {
+		return "", err
+	}
+
+	var opts struct {
+		Kind          string `json:"kind"`
+		Preconditions struct {
+			UID string `json:"uid"`
+		} `json:"preconditions"`
+	}
+
+	if err := json.Unmarshal(body, &opts); err != nil {
+		return "", err
+	}
+
+	if opts.Kind != "DeleteOptions" {
+		return "", fmt.Errorf("not a DeleteOptions body: %s", body)
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	cur := r.currentUID
+	if cur == "" {
+		cur = r.podUID
+	}
+
+	if opts.Preconditions.UID != cur {
+		return "", fmt.Errorf("Operation cannot be fulfilled: Precondition failed: UID in precondition: %s, UID in object meta: %s", opts.Preconditions.UID, cur)
+	}
+
+	// /api/v1/namespaces/<ns>/pods/<pod>
+	parts := strings.Split(uri, "/")
+	r.deleted = append(r.deleted, parts[len(parts)-1]+" "+parts[len(parts)-3])
+
+	return "", r.deleteErr
 }
 
 func indexOf(argv []string, want string) int {
@@ -113,6 +180,19 @@ func (r *stallRunner) deletions() []string {
 	defer r.mu.Unlock()
 
 	return append([]string(nil), r.deleted...)
+}
+
+func (r *stallRunner) saw(substr string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	for _, c := range r.calls {
+		if strings.Contains(c, substr) {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (r *stallRunner) sawPrefix(prefix string) bool {
@@ -162,7 +242,7 @@ func healthyState() cnpgClusterState {
 }
 
 func TestStallDetectorContinuousThreeMinutesActs(t *testing.T) {
-	d := newStallDetector(3 * time.Minute)
+	d := newStallDetector(3*time.Minute, 5*time.Minute)
 	t0 := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 
 	for _, off := range []time.Duration{0, time.Minute, 2 * time.Minute, 2*time.Minute + 59*time.Second} {
@@ -176,7 +256,7 @@ func TestStallDetectorContinuousThreeMinutesActs(t *testing.T) {
 }
 
 func TestStallDetectorIntermittentNeverActs(t *testing.T) {
-	d := newStallDetector(3 * time.Minute)
+	d := newStallDetector(3*time.Minute, 5*time.Minute)
 	t0 := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 
 	steps := []struct {
@@ -202,14 +282,14 @@ func TestStallDetectorIntermittentNeverActs(t *testing.T) {
 }
 
 func TestStallDetectorSecondStallFails(t *testing.T) {
-	d := newStallDetector(3 * time.Minute)
+	d := newStallDetector(3*time.Minute, 5*time.Minute)
 	t0 := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 
 	d.observe(t0, "ci-org-app", stalledState())
 	v, _ := d.observe(t0.Add(3*time.Minute), "ci-org-app", stalledState())
 	require.Equal(t, stallRecreate, v)
 
-	d.recreated("ci-org-app", "pg", stallRecord{Pod: "pg-1", Node: "i-0abc"})
+	require.True(t, d.claim("ci-org-app", "pg", stallRecord{Pod: "pg-1", Node: "i-0abc"}))
 
 	// The clock restarts at the deletion: a lingering status is not yet a recurrence.
 	v, _ = d.observe(t0.Add(3*time.Minute+time.Second), "ci-org-app", stalledState())
@@ -288,7 +368,7 @@ func TestStallScopeOwnsOnlyTheInstallsOwnFamily(t *testing.T) {
 
 // actCluster drives actOnStall poll by poll under a fake clock.
 func actCluster(r Runner, buf *bytes.Buffer, now *time.Time) (*Cluster, CNPGProbeStall) {
-	cfg := CNPGProbeStall{Recreate: true, After: 3 * time.Minute, Logger: jsonLogger(buf)}
+	cfg := CNPGProbeStall{Recreate: true, After: 3 * time.Minute, PollInterval: 15 * time.Second, Logger: jsonLogger(buf)}
 	c := &Cluster{Kubecontext: "devel@oidc", Runner: r, CNPGProbeStall: cfg, stallClock: func() time.Time { return *now }}
 
 	return c, cfg
@@ -301,7 +381,7 @@ func TestActOnStallDeletesTheNamedPodOnceAndLogsIt(t *testing.T) {
 	var buf bytes.Buffer
 
 	c, cfg := actCluster(r, &buf, &now)
-	det := c.stallDetectorFor(cfg.After)
+	det := c.stallDetectorFor(cfg.After, cfg.PollInterval)
 	problem := func(msg string, _ ...any) { t.Fatalf("unexpected problem: %s", msg) }
 
 	for off := time.Duration(0); off <= 3*time.Minute; off += 15 * time.Second {
@@ -314,12 +394,13 @@ func TestActOnStallDeletesTheNamedPodOnceAndLogsIt(t *testing.T) {
 	deleteArgv := ""
 
 	for _, c := range r.calls {
-		if strings.Contains(c, " delete pod ") {
+		if strings.Contains(c, " delete --raw ") {
 			deleteArgv = c
 		}
 	}
 
-	assert.Equal(t, "kubectl --context devel@oidc delete pod pg-1 -n ci-org-app --wait=false", deleteArgv)
+	assert.True(t, strings.HasPrefix(deleteArgv, "kubectl --context devel@oidc delete --raw /api/v1/namespaces/ci-org-app/pods/pg-1 -f "), deleteArgv)
+	assert.True(t, r.saw(" get pod -n ci-org-app -o json -- pg-1"), "the name goes after --")
 
 	events := logEvents(t, &buf, EventCNPGProbeStallPodRecreated)
 	require.Len(t, events, 1)
@@ -337,7 +418,7 @@ func TestActOnStallUnderThreeMinutesDeletesNothing(t *testing.T) {
 	var buf bytes.Buffer
 
 	c, cfg := actCluster(r, &buf, &now)
-	det := c.stallDetectorFor(cfg.After)
+	det := c.stallDetectorFor(cfg.After, cfg.PollInterval)
 	problem := func(msg string, _ ...any) { t.Fatalf("unexpected problem: %s", msg) }
 
 	for off := time.Duration(0); off < 3*time.Minute; off += 15 * time.Second {
@@ -357,7 +438,7 @@ func TestActOnStallNeverActsOutsideCIAndEmployeeTiers(t *testing.T) {
 			var buf bytes.Buffer
 
 			c, cfg := actCluster(r, &buf, &now)
-			det := c.stallDetectorFor(cfg.After)
+			det := c.stallDetectorFor(cfg.After, cfg.PollInterval)
 
 			for off := time.Duration(0); off <= 10*time.Minute; off += 15 * time.Second {
 				now = time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC).Add(off)
@@ -365,7 +446,7 @@ func TestActOnStallNeverActsOutsideCIAndEmployeeTiers(t *testing.T) {
 			}
 
 			assert.Empty(t, r.deletions())
-			assert.False(t, r.sawPrefix("kubectl --context devel@oidc delete"))
+			assert.False(t, r.saw(" delete --raw "))
 		})
 	}
 }
@@ -378,7 +459,7 @@ func TestActOnStallRefusesAPodOfAnotherCluster(t *testing.T) {
 	var buf bytes.Buffer
 
 	c, cfg := actCluster(r, &buf, &now)
-	det := c.stallDetectorFor(cfg.After)
+	det := c.stallDetectorFor(cfg.After, cfg.PollInterval)
 
 	var problems []string
 
@@ -413,7 +494,7 @@ func TestInstallRecreatesOnceThenFailsTheWaitOnSecondStall(t *testing.T) {
 	var buf bytes.Buffer
 
 	err := installWith(t, "ci-org-app", CNPGProbeStall{
-		Recreate: true, After: 60 * time.Millisecond, PollInterval: 5 * time.Millisecond, Logger: jsonLogger(&buf),
+		floor: time.Millisecond, Recreate: true, After: 60 * time.Millisecond, PollInterval: 5 * time.Millisecond, Logger: jsonLogger(&buf),
 	}, r)
 
 	var stallErr *CNPGProbeStallError
@@ -455,7 +536,7 @@ func TestInstallRecoveryAfterTheDeletionLeavesTheWaitAlone(t *testing.T) {
 	var buf bytes.Buffer
 
 	c := &Cluster{Runner: r, CNPGProbeStall: CNPGProbeStall{
-		Recreate: true, After: 50 * time.Millisecond, PollInterval: 5 * time.Millisecond, Logger: jsonLogger(&buf),
+		floor: time.Millisecond, Recreate: true, After: 50 * time.Millisecond, PollInterval: 5 * time.Millisecond, Logger: jsonLogger(&buf),
 	}}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
@@ -487,7 +568,7 @@ func TestInstallOutsideCIAndEmployeeTiersNeverWatchesOrDeletes(t *testing.T) {
 			var buf bytes.Buffer
 
 			c := &Cluster{Runner: r, CNPGProbeStall: CNPGProbeStall{
-				Recreate: true, After: 10 * time.Millisecond, PollInterval: time.Millisecond, Logger: jsonLogger(&buf),
+				floor: time.Millisecond, Recreate: true, After: 10 * time.Millisecond, PollInterval: time.Millisecond, Logger: jsonLogger(&buf),
 			}}
 
 			ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
@@ -525,26 +606,341 @@ func TestProbeStallConfigFromEnvironment(t *testing.T) {
 	assert.Equal(t, 90*time.Second, got.After)
 	assert.Equal(t, DefaultCNPGProbeStallPoll, got.PollInterval)
 
-	// Defaults: off, 3m.
+	// Defaults: off; on with 3m.
 	t.Setenv(EnvCNPGProbeStallRecreate, "")
 	t.Setenv(EnvCNPGProbeStallAfter, "")
 
 	got, err = CNPGProbeStall{}.resolved()
 	require.NoError(t, err)
 	assert.False(t, got.Recreate)
+
+	got, err = CNPGProbeStall{Recreate: true}.resolved()
+	require.NoError(t, err)
 	assert.Equal(t, DefaultCNPGProbeStallAfter, got.After)
 
-	// A typo is an error, not a silent "off".
+	// After is floored at 1m: a shorter window would act on a blip.
+	t.Setenv(EnvCNPGProbeStallAfter, "5s")
+
+	got, err = CNPGProbeStall{Recreate: true}.resolved()
+	require.NoError(t, err)
+	assert.Equal(t, MinCNPGProbeStallAfter, got.After)
+
+	got, err = CNPGProbeStall{Recreate: true, After: time.Second}.resolved()
+	require.NoError(t, err)
+	assert.Equal(t, MinCNPGProbeStallAfter, got.After)
+
+	// A typo in the switch is an error, not a silent "off".
 	t.Setenv(EnvCNPGProbeStallRecreate, "yes please")
 
 	_, err = CNPGProbeStall{}.resolved()
 	require.Error(t, err)
 
+	// A garbage After is an error only when the mitigation is on.
 	t.Setenv(EnvCNPGProbeStallRecreate, "true")
 	t.Setenv(EnvCNPGProbeStallAfter, "soon")
 
 	_, err = CNPGProbeStall{}.resolved()
 	require.Error(t, err)
+}
+
+func TestInstallWithMitigationOffAndGarbageAfterStillRuns(t *testing.T) {
+	clearTenantEnv(t)
+	t.Setenv(EnvCNPGProbeStallRecreate, "")
+	t.Setenv(EnvCNPGProbeStallAfter, "not a duration")
+
+	s := &stubRunner{}
+	c := &Cluster{Runner: s}
+
+	require.NoError(t, c.Install(context.Background(), "ci-org-app", Install{Release: "app", Chart: "chart"}))
+	require.Len(t, s.calls, 1)
+
+	// Explicitly off in code, garbage in the env: same.
+	require.NoError(t, (&Cluster{Runner: &stubRunner{}}).Install(context.Background(), "emp-jdoe", Install{Release: "app", Chart: "chart"}))
+}
+
+func TestPodNameValidation(t *testing.T) {
+	for pod, ok := range map[string]bool{
+		"pg-1":         true,
+		"pg-12":        true,
+		"pg-1.x":       true,
+		"other-1":      false, // not this cluster's prefix
+		"pg":           false, // no "<cluster>-" prefix
+		"":             false,
+		"pg-1; rm -rf": false,
+		"PG-1":         false, // not DNS-1123
+		"--all":        false,
+		"pg-1/../x":    false,
+		"pg-":          false, // does not end alphanumeric
+	} {
+		err := validStallPod("ci-org-app", "pg", pod)
+		assert.Equal(t, ok, err == nil, "pod %q: %v", pod, err)
+	}
+
+	assert.Error(t, validStallPod("Not_A_Namespace", "pg", "pg-1"))
+}
+
+func TestDetectorGapsRestartTheClock(t *testing.T) {
+	t0 := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+	// A Cluster that drops out of the list (or a poll we never made) for
+	// longer than the gap restarts the clock; 10 silent minutes then a
+	// stalled poll must not act.
+	d := newStallDetector(3*time.Minute, 40*time.Second)
+
+	for off := time.Duration(0); off <= time.Minute; off += 15 * time.Second {
+		v, _ := d.observe(t0.Add(off), "ci-org-app", stalledState())
+		require.Equal(t, stallNone, v)
+	}
+
+	v, _ := d.observe(t0.Add(11*time.Minute), "ci-org-app", stalledState())
+	assert.Equal(t, stallNone, v, "stalled 1m, silent 10m, stalled again is not 11m continuous")
+
+	// ... but it does act once the new stall has held for the window.
+	for off := 11*time.Minute + 15*time.Second; off < 14*time.Minute; off += 15 * time.Second {
+		v, _ = d.observe(t0.Add(off), "ci-org-app", stalledState())
+		require.Equal(t, stallNone, v)
+	}
+
+	v, _ = d.observe(t0.Add(14*time.Minute), "ci-org-app", stalledState())
+	assert.Equal(t, stallRecreate, v)
+}
+
+func TestDetectorResetKeepsTheSpentDelete(t *testing.T) {
+	d := newStallDetector(3*time.Minute, time.Hour)
+	t0 := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+	d.observe(t0, "ci-org-app", stalledState())
+	require.True(t, d.claim("ci-org-app", "pg", stallRecord{Pod: "pg-1"}))
+	d.reset()
+
+	assert.False(t, d.claim("ci-org-app", "pg", stallRecord{Pod: "pg-2"}), "once stays once across resets")
+}
+
+// fakeClock is advanced by the runner on every list call, so the
+// watcher's polls run on a controlled clock while its ticker stays tiny.
+type fakeClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (f *fakeClock) now() time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.t
+}
+
+func (f *fakeClock) advance(d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.t = f.t.Add(d)
+}
+
+// A poll that fails mid-stall restarts the clock: the stall is acted on
+// only After the first stalled poll following the error.
+func TestWatchPollErrorMidStallResetsTheClock(t *testing.T) {
+	clk := &fakeClock{t: time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)}
+
+	r := newStallRunner(func() string { return stallPhase })
+
+	const (
+		step     = 5 * time.Second
+		errorAt  = 9
+		after    = 60 * time.Second
+		earliest = errorAt + 1 + int(after/step) // first stalled poll after the error, plus the window
+	)
+
+	deleteAt := 0
+
+	r.listHook = func(n int) error {
+		clk.advance(step)
+
+		if len(r.deletions()) > 0 && deleteAt == 0 {
+			deleteAt = n - 1
+		}
+
+		if n == errorAt {
+			return errors.New("the connection to the server was refused")
+		}
+
+		return nil
+	}
+
+	var buf bytes.Buffer
+
+	cfg := CNPGProbeStall{Recreate: true, After: after, PollInterval: time.Millisecond, Logger: jsonLogger(&buf)}
+	c := &Cluster{Runner: r, CNPGProbeStall: cfg, stallClock: clk.now}
+	det := c.stallDetectorFor(cfg.After, cfg.PollInterval)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	go func() {
+		for len(r.deletions()) == 0 && ctx.Err() == nil {
+			time.Sleep(time.Millisecond)
+		}
+
+		time.Sleep(20 * time.Millisecond)
+		cancel()
+	}()
+
+	// The watch keeps polling after the delete until cancelled; the
+	// stall persisting on the fake clock may then fail it, which is fine.
+	if werr := c.watchProbeStall(ctx, cfg, det, stallScope{Namespace: "ci-org-app", Release: "app-ci-1-db"}); werr != nil {
+		var stallErr *CNPGProbeStallError
+
+		require.ErrorAs(t, werr, &stallErr)
+	}
+
+	require.Equal(t, []string{"pg-1 ci-org-app"}, r.deletions())
+
+	r.mu.Lock()
+	listsAtDelete := r.listCalls
+	r.mu.Unlock()
+
+	// Without the reset, the stall seen from poll 1 would have acted at
+	// poll 13; with it, not before the window after poll 10.
+	assert.GreaterOrEqual(t, deleteAt, earliest, "acted too early: the error did not restart the clock (lists=%d)", listsAtDelete)
+}
+
+// A since left behind by an earlier Install never acts on the first
+// poll of a later one.
+func TestStaleSinceAcrossInstallsDoesNotAct(t *testing.T) {
+	clk := &fakeClock{t: time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)}
+
+	r := newStallRunner(func() string { return stallPhase })
+
+	var buf bytes.Buffer
+
+	cfg := CNPGProbeStall{
+		floor: time.Millisecond, Recreate: true, After: time.Minute, PollInterval: time.Millisecond, Logger: jsonLogger(&buf),
+	}
+	c := &Cluster{Runner: r, CNPGProbeStall: cfg, stallClock: clk.now}
+	det := c.stallDetectorFor(cfg.After, cfg.PollInterval)
+
+	// The "earlier install" saw a stall for 10 minutes, polling steadily,
+	// and ended 5s ago.
+	start := clk.now().Add(-10 * time.Minute)
+	for off := time.Duration(0); off < 10*time.Minute; off += 5 * time.Second {
+		det.observe(start.Add(off), "ci-org-app", stalledState())
+	}
+
+	// The next install's clock is frozen: its polls can only ever show
+	// a zero-length stall.
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+
+	c2 := &Cluster{Runner: r, CNPGProbeStall: cfg, stallClock: clk.now, stall: det}
+	err := c2.Install(ctx, "ci-org-app", Install{Release: "app-ci-1-db", Chart: "chart"})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	assert.Empty(t, r.deletions(), "the first poll of a new install must not inherit an old stall")
+}
+
+func primedPast(t *testing.T, c *Cluster, cfg CNPGProbeStall, clk *fakeClock) *stallDetector {
+	t.Helper()
+
+	det := c.stallDetectorFor(cfg.After, cfg.PollInterval)
+
+	for held := time.Duration(0); held < cfg.After; held += cfg.PollInterval {
+		det.observe(clk.now(), "ci-org-app", stalledState())
+		clk.advance(cfg.PollInterval)
+	}
+
+	return det
+}
+
+func TestConcurrentActOnStallDeletesOnce(t *testing.T) {
+	clk := &fakeClock{t: time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)}
+
+	r := newStallRunner(func() string { return stallPhase })
+	r.podDelay = 30 * time.Millisecond // every watcher passes observe and verify before any claims
+
+	var buf bytes.Buffer
+
+	cfg := CNPGProbeStall{Recreate: true, After: 3 * time.Minute, PollInterval: 15 * time.Second, Logger: jsonLogger(&buf)}
+	c := &Cluster{Runner: r, CNPGProbeStall: cfg, stallClock: clk.now}
+	det := primedPast(t, c, cfg, clk)
+
+	scope := stallScope{Namespace: "ci-org-app", Release: "app-ci-1-db"}
+
+	var wg sync.WaitGroup
+
+	for range 8 {
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+
+			assert.NoError(t, c.actOnStall(context.Background(), cfg, det, scope, stalledState(), func(string, ...any) {}))
+		}()
+	}
+
+	wg.Wait()
+
+	assert.Equal(t, []string{"pg-1 ci-org-app"}, r.deletions(), "concurrent watchers of one Cluster delete once")
+	assert.Len(t, logEvents(t, &buf, EventCNPGProbeStallPodRecreated), 1)
+}
+
+func TestDeleteErrorStillCountsAsTheOneAttempt(t *testing.T) {
+	clk := &fakeClock{t: time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)}
+
+	r := newStallRunner(func() string { return stallPhase })
+	r.deleteErr = errors.New("unexpected EOF") // the server accepted it, the answer got lost
+
+	var buf bytes.Buffer
+
+	cfg := CNPGProbeStall{Recreate: true, After: 3 * time.Minute, PollInterval: 15 * time.Second, Logger: jsonLogger(&buf)}
+	c := &Cluster{Runner: r, CNPGProbeStall: cfg, stallClock: clk.now}
+	det := primedPast(t, c, cfg, clk)
+
+	scope := stallScope{Namespace: "ci-org-app", Release: "app-ci-1-db"}
+	nop := func(string, ...any) {}
+
+	require.NoError(t, c.actOnStall(context.Background(), cfg, det, scope, stalledState(), nop))
+	assert.Equal(t, []string{"pg-1 ci-org-app"}, r.deletions())
+	assert.Len(t, logEvents(t, &buf, EventCNPGProbeStallDeleteFailed), 1)
+	assert.Empty(t, logEvents(t, &buf, EventCNPGProbeStallPodRecreated))
+
+	// The stall persists on the replacement pod: a full window later it
+	// fails the wait. It never deletes again.
+	var err error
+
+	for off := time.Duration(0); off <= 4*time.Minute && err == nil; off += 15 * time.Second {
+		clk.advance(15 * time.Second)
+		err = c.actOnStall(context.Background(), cfg, det, scope, stalledState(), nop)
+	}
+
+	var stallErr *CNPGProbeStallError
+
+	require.ErrorAs(t, err, &stallErr)
+	assert.Equal(t, []string{"pg-1 ci-org-app"}, r.deletions(), "no retry after a failed attempt")
+}
+
+func TestPodUIDChangeBetweenGetAndDeleteIsRefused(t *testing.T) {
+	clk := &fakeClock{t: time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)}
+
+	r := newStallRunner(func() string { return stallPhase })
+	r.podUID = "uid-old"
+	r.currentUID = "uid-new" // the operator replaced the pod after our read
+
+	var buf bytes.Buffer
+
+	cfg := CNPGProbeStall{Recreate: true, After: 3 * time.Minute, PollInterval: 15 * time.Second, Logger: jsonLogger(&buf)}
+	c := &Cluster{Runner: r, CNPGProbeStall: cfg, stallClock: clk.now}
+	det := primedPast(t, c, cfg, clk)
+
+	require.NoError(t, c.actOnStall(context.Background(), cfg, det,
+		stallScope{Namespace: "ci-org-app", Release: "app-ci-1-db"}, stalledState(), func(string, ...any) {}))
+
+	assert.Empty(t, r.deletions(), "the precondition failed: the replacement pod is untouched")
+	assert.True(t, r.saw(" delete --raw "), "the delete was attempted, with the uid precondition")
+
+	events := logEvents(t, &buf, EventCNPGProbeStallDeleteFailed)
+	require.Len(t, events, 1)
+	assert.Contains(t, events[0]["error"], "Precondition failed")
+	assert.Contains(t, events[0]["error"], "uid-old")
 }
 
 // A shared -test namespace holds the Clusters of other lanes. Only the
@@ -557,7 +953,7 @@ func TestInstallInSharedTestNamespaceNeverTouchesAnotherLanesCluster(t *testing.
 	var buf bytes.Buffer
 
 	c := &Cluster{Runner: r, CNPGProbeStall: CNPGProbeStall{
-		Recreate: true, After: 60 * time.Millisecond, PollInterval: 5 * time.Millisecond, Logger: jsonLogger(&buf),
+		floor: time.Millisecond, Recreate: true, After: 60 * time.Millisecond, PollInterval: 5 * time.Millisecond, Logger: jsonLogger(&buf),
 	}}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -571,7 +967,7 @@ func TestInstallInSharedTestNamespaceNeverTouchesAnotherLanesCluster(t *testing.
 	assert.Equal(t, "pg", stallErr.Cluster)
 
 	assert.Equal(t, []string{"pg-1 wallet-pr-app-test"}, r.deletions(), "only the install's own primary, once")
-	assert.False(t, r.sawPrefix("kubectl get pod other-1"), "the other lane's pod is never even read")
+	assert.False(t, r.saw(" -- other-1"), "the other lane's pod is never even read")
 
 	for _, ev := range logEvents(t, &buf, EventCNPGProbeStallPodRecreated) {
 		assert.Equal(t, "pg", ev["cluster"])
@@ -586,7 +982,7 @@ func TestInstallWhoseOnlyStalledClusterIsAnotherLanesDeletesNothing(t *testing.T
 	var buf bytes.Buffer
 
 	c := &Cluster{Runner: r, CNPGProbeStall: CNPGProbeStall{
-		Recreate: true, After: 20 * time.Millisecond, PollInterval: 2 * time.Millisecond, Logger: jsonLogger(&buf),
+		floor: time.Millisecond, Recreate: true, After: 20 * time.Millisecond, PollInterval: 2 * time.Millisecond, Logger: jsonLogger(&buf),
 	}}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
@@ -596,8 +992,8 @@ func TestInstallWhoseOnlyStalledClusterIsAnotherLanesDeletesNothing(t *testing.T
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 
 	assert.Empty(t, r.deletions())
-	assert.False(t, r.sawPrefix("kubectl get pod other-1"))
-	assert.False(t, r.sawPrefix("kubectl delete"))
+	assert.False(t, r.saw(" -- other-1"))
+	assert.False(t, r.saw(" delete --raw "))
 }
 
 func TestInstallInTestNamespaceWithANonLaneReleaseNeverWatches(t *testing.T) {
@@ -607,7 +1003,7 @@ func TestInstallInTestNamespaceWithANonLaneReleaseNeverWatches(t *testing.T) {
 	var buf bytes.Buffer
 
 	c := &Cluster{Runner: r, CNPGProbeStall: CNPGProbeStall{
-		Recreate: true, After: 10 * time.Millisecond, PollInterval: time.Millisecond, Logger: jsonLogger(&buf),
+		floor: time.Millisecond, Recreate: true, After: 10 * time.Millisecond, PollInterval: time.Millisecond, Logger: jsonLogger(&buf),
 	}}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
@@ -627,7 +1023,7 @@ func TestInstallInTestNamespaceWithALaneReleaseRecreatesOnce(t *testing.T) {
 	var buf bytes.Buffer
 
 	c := &Cluster{Runner: r, CNPGProbeStall: CNPGProbeStall{
-		Recreate: true, After: 60 * time.Millisecond, PollInterval: 5 * time.Millisecond, Logger: jsonLogger(&buf),
+		floor: time.Millisecond, Recreate: true, After: 60 * time.Millisecond, PollInterval: 5 * time.Millisecond, Logger: jsonLogger(&buf),
 	}}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -683,7 +1079,7 @@ func TestInstallUrlShortenerShapedInfraClusterRecreatedOnceOthersUntouched(t *te
 	var buf bytes.Buffer
 
 	c := &Cluster{Runner: r, CNPGProbeStall: CNPGProbeStall{
-		Recreate: true, After: 60 * time.Millisecond, PollInterval: 5 * time.Millisecond, Logger: jsonLogger(&buf),
+		floor: time.Millisecond, Recreate: true, After: 60 * time.Millisecond, PollInterval: 5 * time.Millisecond, Logger: jsonLogger(&buf),
 	}}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -695,7 +1091,7 @@ func TestInstallUrlShortenerShapedInfraClusterRecreatedOnceOthersUntouched(t *te
 
 	require.ErrorAs(t, err, &stallErr)
 	assert.Equal(t, []string{"pg-1 wallet-pr-url-shortener-test"}, r.deletions())
-	assert.False(t, r.sawPrefix("kubectl get pod other-1"))
+	assert.False(t, r.saw(" -- other-1"))
 }
 
 func TestInstallOwnsClusterByInstanceLabelWhenNoHelmAnnotation(t *testing.T) {
@@ -706,7 +1102,7 @@ func TestInstallOwnsClusterByInstanceLabelWhenNoHelmAnnotation(t *testing.T) {
 	var buf bytes.Buffer
 
 	c := &Cluster{Runner: r, CNPGProbeStall: CNPGProbeStall{
-		Recreate: true, After: 60 * time.Millisecond, PollInterval: 5 * time.Millisecond, Logger: jsonLogger(&buf),
+		floor: time.Millisecond, Recreate: true, After: 60 * time.Millisecond, PollInterval: 5 * time.Millisecond, Logger: jsonLogger(&buf),
 	}}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -728,7 +1124,7 @@ func TestInstallClusterWithAnotherLanesExecutionIDIsNeverDeleted(t *testing.T) {
 	var buf bytes.Buffer
 
 	c := &Cluster{Runner: r, CNPGProbeStall: CNPGProbeStall{
-		Recreate: true, After: 20 * time.Millisecond, PollInterval: 2 * time.Millisecond, Logger: jsonLogger(&buf),
+		floor: time.Millisecond, Recreate: true, After: 20 * time.Millisecond, PollInterval: 2 * time.Millisecond, Logger: jsonLogger(&buf),
 	}}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
