@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -516,7 +517,7 @@ func sleepCommand() *cli.Command {
 		"put the lane to sleep: hold it against the TTL sweep (keep-until), scale its workloads to 0 "+
 			"(replicas recorded in the replicas-before-sleep annotation) and hibernate its CloudNativePG Clusters; "+
 			"nothing is deleted",
-		"slept", harness.DefaultSleepHold, "how long to hold the slept lane against the TTL sweep (keep-until now+hold)",
+		"slept", harness.DefaultSleepHold, "how long to hold the slept lane against the TTL sweep (keep-until now+hold); must be > 0",
 		func(c *harness.Cluster, hold time.Duration) { c.SleepHold = hold },
 		(*harness.Cluster).SleepLane)
 }
@@ -570,6 +571,10 @@ func laneCommand(
 
 			if hold > harness.MaxHold {
 				return fmt.Errorf("--hold %s: longer than the %s a lane hold may last (the engine's own checkout cap)", hold, harness.MaxHold)
+			}
+
+			if name == "sleep" && hold == 0 {
+				return errors.New("--hold must be > 0 for sleep")
 			}
 
 			setHold(cluster, hold)

@@ -24,6 +24,7 @@ type fakeKube struct {
 	secrets map[string]*fakeSecret
 	noCNPG  bool
 	cnpgErr error // the CNPG discovery fails with this (not "not found")
+	listErr error // listing the CNPG Clusters fails with this
 	writes  []string
 	reads   []string
 	failOn  string // a write containing this text fails
@@ -233,6 +234,8 @@ func (f *fakeKube) Output(_ context.Context, argv ...string) (string, error) {
 		return f.list("Deployment", "StatefulSet"), nil
 	case argv[1] == "get" && argv[2] == "clusters.postgresql.cnpg.io" && argv[3] != "-n":
 		return f.cluster(argv[3])
+	case argv[1] == "get" && argv[2] == "clusters.postgresql.cnpg.io" && f.listErr != nil:
+		return "", f.listErr
 	case argv[1] == "get" && argv[2] == "clusters.postgresql.cnpg.io":
 		return f.list("Cluster"), nil
 	}
@@ -420,6 +423,7 @@ func TestSleepSelectsByInstanceLabelWhenNoHelmAnnotation(t *testing.T) {
 	f := newFakeKube()
 	o := f.put("Deployment", "x", "", 2)
 	o.instance = "wallet-emp-jdoe" // a GitOps-rendered release: label only
+	f.release("wallet-emp-jdoe", 1)
 
 	_, err := newSleepCluster(f).SleepLane(context.Background(), "ns-test", testLane)
 	require.NoError(t, err)
@@ -650,6 +654,7 @@ func TestSleepAndWakeRefuseABadLaneOrNamespace(t *testing.T) {
 func TestSleepKeyFollowsTheLabelDomain(t *testing.T) {
 	f := newFakeKube()
 	f.put("Deployment", "api", "wallet-emp-jdoe", 2)
+	f.release("wallet-emp-jdoe", 1)
 
 	c := &Cluster{Runner: f, LabelDomain: "example.com"}
 

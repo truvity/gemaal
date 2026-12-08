@@ -144,6 +144,7 @@ func TestSleepScalesTheLaneAndOnlyTheLane(t *testing.T) {
 	s := stubTheRunner(t)
 	s.on("kubectl get deployments,statefulsets -n acme-shop-customer-test -o json", runningLaneJSON)
 	quietCluster(s)
+	s.on("kubectl get secrets", "sh.helm.release.v1.myapp-emp-jdoe.v1 helm.sh/release.v1 1 5m name=myapp-emp-jdoe,owner=helm,version=1\n")
 
 	out, err := runCLI(t, "sleep", "--config", writeLanesYAML(t, ""))
 	require.NoError(t, err)
@@ -154,7 +155,7 @@ func TestSleepScalesTheLaneAndOnlyTheLane(t *testing.T) {
 	assert.Contains(t, calls,
 		`kubectl patch deployment/myapp-api -n acme-shop-customer-test --subresource=scale --type=merge -p {"spec":{"replicas":0}} --field-manager=gemaal`)
 	assert.Contains(t, out, "slept deployment/myapp-api")
-	assert.Contains(t, out, "sleep lane emp-jdoe in acme-shop-customer-test: 1 changed, 0 unchanged")
+	assert.Contains(t, out, "sleep lane emp-jdoe in acme-shop-customer-test: 2 changed, 0 unchanged")
 }
 
 func TestWakeRestoresTheLane(t *testing.T) {
@@ -194,6 +195,7 @@ func TestSleepTakesLaneAndNamespaceFlags(t *testing.T) {
 	s := stubTheRunner(t)
 	s.on("kubectl get deployments,statefulsets -n other-test -o json", runningLaneJSON)
 	quietCluster(s)
+	s.on("kubectl get secrets", "sh.helm.release.v1.myapp-emp-jdoe.v1 helm.sh/release.v1 1 5m name=myapp-emp-jdoe,owner=helm,version=1\n")
 
 	none := filepath.Join(t.TempDir(), "none.yaml")
 
@@ -244,6 +246,9 @@ func TestSleepAndWakeHoldFlags(t *testing.T) {
 
 	_, err = runCLI(t, "sleep", "--config", writeLanesYAML(t, ""), "--hold=200h")
 	require.ErrorContains(t, err, "longer than")
+
+	_, err = runCLI(t, "sleep", "--config", writeLanesYAML(t, ""), "--hold", "0")
+	require.ErrorContains(t, err, "--hold must be > 0 for sleep")
 }
 
 func TestLaneInstallWakesFirstAndForcesConflictsOnHelm4(t *testing.T) {
