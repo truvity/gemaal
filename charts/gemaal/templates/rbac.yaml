@@ -85,4 +85,46 @@ subjects:
     name: {{ include "gemaal.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
 {{- end }}
+{{- with .Values.rbac.cnpgProbeStall }}
+{{- if .enabled }}
+{{- if not .namespaces }}{{ fail "rbac.cnpgProbeStall.namespaces is required when enabled: list the CI and employee namespaces the pod delete may reach" }}{{ end }}
+{{- if not .subjects }}{{ fail "rbac.cnpgProbeStall.subjects is required when enabled: name the CI runner identity that gets the grant" }}{{ end }}
+---
+# The CNPG probe-stall mitigation's grant (pkg/harness CNPGProbeStall),
+# for the CI RUNNER's identity — not the gemaal ServiceAccount. Read the
+# namespace's CNPG Clusters, read the primary pod to verify it, delete
+# that one pod so the operator recreates it on a fresh network-policy
+# attach. A ClusterRole only names the rules: it is bound below by
+# RoleBindings, one per listed namespace, so nothing here is cluster-wide.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "gemaal.fullname" $ }}-cnpg-probe-stall
+  labels:
+    {{- include "gemaal.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: [postgresql.cnpg.io]
+    resources: [clusters]
+    verbs: [get, list]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, delete]
+{{- range .namespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "gemaal.fullname" $ }}-cnpg-probe-stall
+  namespace: {{ . }}
+  labels:
+    {{- include "gemaal.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "gemaal.fullname" $ }}-cnpg-probe-stall
+subjects:
+  {{- toYaml $.Values.rbac.cnpgProbeStall.subjects | nindent 2 }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- end }}

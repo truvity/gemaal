@@ -172,6 +172,18 @@ type Cluster struct {
 
 	forwardsMu sync.Mutex
 	forwards   []*PortForward
+
+	// CNPGProbeStall is the opt-in mitigation for a CNPG Cluster whose
+	// instance pod is unreachable from the operator (probestall.go). The
+	// zero value is OFF; the environment can turn it on.
+	CNPGProbeStall CNPGProbeStall
+
+	// stall holds the detector — and with it the one spent pod deletion —
+	// for the life of this Cluster value; stallClock replaces time.Now in
+	// tests.
+	stallMu    sync.Mutex
+	stall      *stallDetector
+	stallClock func() time.Time
 }
 
 // tier resolves this Cluster's effective tier: Tier when set, else
@@ -273,7 +285,9 @@ type Install struct {
 
 // Install runs `helm upgrade --install --wait` with the ledger labels
 // stamped on the release Secret. The release name is bounds-asserted
-// first — failing here beats failing inside helm.
+// first — failing here beats failing inside helm. With the opt-in
+// CNPGProbeStall mitigation on, a CNPG Cluster stalling during the wait
+// is repaired once or fails the install (probestall.go).
 func (c *Cluster) Install(ctx context.Context, namespace string, in Install) error {
 	if err := validName(in.Release, "release", MaxReleaseLen); err != nil {
 		return err
@@ -315,7 +329,9 @@ func (c *Cluster) Install(ctx context.Context, namespace string, in Install) err
 		argv = append(argv, "--set", s)
 	}
 
-	if err := c.runner().Run(ctx, argv...); err != nil {
+	if err := c.runWatchingProbeStall(ctx, namespace, func(ctx context.Context) error {
+		return c.runner().Run(ctx, argv...)
+	}); err != nil {
 		return err
 	}
 

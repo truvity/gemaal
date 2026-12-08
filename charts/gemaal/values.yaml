@@ -61,6 +61,23 @@ rbac:
   # never deletes and does not need it; flip this together with confirm.
   sweep:
     enabled: false
+  # The CNPG probe-stall mitigation (pkg/harness, GEMAAL_CNPG_PROBE_STALL_RECREATE)
+  # runs in the CI JOB's harness, not in this service, under the runner's
+  # own identity. This block is the narrow grant that identity needs, for
+  # a deployment that keeps its RBAC in this chart; it binds NOTHING to
+  # the gemaal ServiceAccount. OFF by default. A ClusterRole carrying
+  # get/list on postgresql.cnpg.io clusters and get/list/delete on pods
+  # is bound with one RoleBinding per listed namespace, so the delete
+  # reaches only those namespaces — never cluster-wide. Both lists are
+  # required when enabled; list CI and employee namespaces only.
+  cnpgProbeStall:
+    enabled: false
+    namespaces: []
+    # rbac.authorization.k8s.io Subjects, e.g.
+    #   - kind: ServiceAccount
+    #     name: runner
+    #     namespace: ci-runners
+    subjects: []
 
 networkPolicy:
   # Egress-only: DNS, TLS (the API server and AWS SSM), and the EKS Pod

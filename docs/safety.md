@@ -49,7 +49,11 @@ untrustworthy — never for one release's malformed data.
 The chart's watcher RBAC (namespaces, secrets, TokenReview) is separate
 from its sweep RBAC (delete rights), and the sweep half is off by
 default (`rbac.sweep.enabled: false`). Observing is not deleting, and
-the two are granted separately.
+the two are granted separately. A third, optional block
+(`rbac.cnpgProbeStall`, off) is not the service's at all: it is the
+namespace-bound pod-delete the CI harness's CNPG probe-stall mitigation
+needs, bound to the runner's identity in listed `ci-*`/`emp-*` namespaces
+(see harness-ci.md).
 
 ## Auth
 
