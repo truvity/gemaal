@@ -53,6 +53,10 @@ registries:
 charts:
   # OCI repository per chart: <repositoryPrefix>/<name>.
   repositoryPrefix: url-shortener/charts
+  # `gemaalctl pipeline push-main` publishes a build of master to each chart's
+  # repository plus this suffix (url-shortener/charts/url-shortener-main),
+  # a name that never changes. Default: -main.
+  # mainSuffix: -main
   # ring2: the infra chart — installable, inert, referenced by nobody
   # who does not also have ring3.
   ring2:

@@ -3,6 +3,18 @@
 One heading per release; full detail lives in the [release
 notes](https://github.com/truvity/gemaal/releases) and the git history.
 
+## Unreleased
+
+- **Feature: `gemaalctl pipeline push-main`** publishes a build of master's charts
+  to fixed preview repositories, `<chart repository>-main` (suffix:
+  `charts.mainSuffix`), infra chart first and application chart last, so
+  a devel master lane can always install the newest master build. The
+  version is the next patch after the newest stable tag plus
+  `-main.<commit time UTC>.<sha7>`, ordered by commit time. It refuses
+  anything but a push to master (`--force-ref` for local tries) and reuses
+  the snapshot's chart lock, preview stamp, ring-pair coherence and
+  dependency vendoring. Replaces the bridge script in dms.
+
 ## v0.27.0
 
 - **Feature: the database release joins the ring.** `<release>-db` (a
