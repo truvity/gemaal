@@ -34,8 +34,14 @@ jobs:
       fail-fast: false
       matrix:
         # v4.3.0 matches kubernetes-helm in devbox.json; keep them together.
-        # The v3 leg guards the helm 3 client that users still run.
-        helm: [v4.3.0, v3.22.2]
+        # The v3 leg guards the helm 3 client that users still run. `other`
+        # is the opposite major, fetched beside it for the one test that
+        # installs a release with Helm 3 and upgrades it with Helm 4.
+        include:
+          - helm: v4.3.0
+            other: v3.22.2
+          - helm: v3.22.2
+            other: v4.3.0
     env:
       # Same toolchain settings as devbox.json's env.
       CGO_ENABLED: "0"
@@ -57,6 +63,23 @@ jobs:
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
         with:
           just-version: 1.58.0
+
+      # The other major of helm, checksum-verified against the file helm
+      # publishes next to the tarball, for GEMAAL_TEST_HELM_OTHER.
+      - name: Fetch helm ${{ matrix.other }} (the other major)
+        env:
+          OTHER: ${{ matrix.other }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/helm-other"
+          mkdir -p "$dir"
+          cd "$dir"
+          base="https://get.helm.sh/helm-${OTHER}-linux-amd64.tar.gz"
+          curl -fsSL -o helm.tgz "$base"
+          echo "$(curl -fsSL "${base}.sha256sum" | cut -d' ' -f1)  helm.tgz" | sha256sum -c -
+          tar -xzf helm.tgz --strip-components=1 linux-amd64/helm
+          "$dir/helm" version --short
+          echo "GEMAAL_TEST_HELM_OTHER=$dir/helm" >> "$GITHUB_ENV"
 
       # Also installs kubectl, which the tests shell out to.
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
