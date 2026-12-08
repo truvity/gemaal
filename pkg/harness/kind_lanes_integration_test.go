@@ -176,10 +176,10 @@ func TestSleepThenUpgradeRestoresReplicasAgainstRealKind(t *testing.T) {
 	require.Equal(t, "3", f.replicas(), "an install into a slept lane restores replicas")
 	require.Empty(t, f.annotation("gemaal.io/replicas-before-sleep"), "the record is dropped")
 
-	// The install ended the hold: the new revision carries neither label
-	// (Helm carries labels forward, so this is the explicit "null"), and
-	// above all no literal "null" value, which the engine would read as an
-	// unparsable hold and keep the lane forever.
+	// The install ended the hold: Helm carries the labels into the new
+	// revision, so they are removed afterwards (never --labels ...=null,
+	// which a first install stores literally, and the engine reads an
+	// unparsable keep-until as a hold forever).
 	keep, marker = f.holdLabels()
 	require.Empty(t, keep, "an install ends the sleep hold")
 	require.Empty(t, marker)

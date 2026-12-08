@@ -342,49 +342,89 @@ func secretTable(release string, extra ...string) string {
 	return "sh.helm.release.v1." + release + ".v3 helm.sh/release.v1 1 5m " + strings.Join(labels, ",") + "\n"
 }
 
-func installIntoLane(t *testing.T, secrets string) string {
+func installIntoLane(t *testing.T, secrets string, labelErr error) (calls []string, err error) {
 	t.Helper()
 
 	s := laneStub("v4.3.0")
 	s.on("kubectl get secrets", secrets, nil)
 
-	require.NoError(t, (&Cluster{Runner: s}).Install(context.Background(), testNS,
-		Install{Release: "wallet-emp-jdoe", Chart: "chart.tgz", Lane: testLane}))
+	if labelErr != nil {
+		s.on("kubectl label secret", "", labelErr)
+	}
 
-	up := helmUpgrades(s)
-	require.Len(t, up, 1)
+	err = (&Cluster{Runner: s}).Install(context.Background(), testNS,
+		Install{Release: "wallet-emp-jdoe", Chart: "chart.tgz", Lane: testLane})
 
-	return up[0]
+	return s.joined(), err
 }
 
-func TestInstallEndsAHoldOfOurs(t *testing.T) {
+func labelCalls(calls []string) []string {
+	var out []string
+
+	for _, c := range calls {
+		if strings.HasPrefix(c, "kubectl label secret") {
+			out = append(out, c)
+		}
+	}
+
+	return out
+}
+
+func TestInstallEndsAHoldOfOursAfterwards(t *testing.T) {
 	for _, mark := range []string{"true", "wake"} {
-		up := installIntoLane(t, secretTable("wallet-emp-jdoe", "gemaal.io/keep-until=20261215T000000Z", "gemaal.io/sleep-hold="+mark))
-		assert.Contains(t, up, "gemaal.io/keep-until=null", "Helm 4 carries the label forward unless it is nulled: "+mark)
-		assert.Contains(t, up, "gemaal.io/sleep-hold=null", mark)
+		calls, err := installIntoLane(t, secretTable("wallet-emp-jdoe", "gemaal.io/keep-until=20261215T000000Z", "gemaal.io/sleep-hold="+mark), nil)
+		require.NoError(t, err)
+
+		up := helmUpgradeIn(calls)
+		assert.NotContains(t, up, "null", "never --labels keep-until=null: a first install would store the literal: "+mark)
+
+		// A sleep's own hold is first replaced by the wake that precedes the
+		// install; whatever came before, the LAST write is the removal.
+		labels := labelCalls(calls)
+		require.NotEmpty(t, labels, mark)
+
+		last := labels[len(labels)-1]
+		assert.Contains(t, last, "sh.helm.release.v1.wallet-emp-jdoe.v3")
+		assert.Contains(t, last, "gemaal.io/keep-until- gemaal.io/sleep-hold-", mark)
+		assert.Greater(t, strings.Index(strings.Join(calls, "\n"), last), strings.Index(strings.Join(calls, "\n"), "helm upgrade"), "after a successful install")
 	}
 }
 
+func helmUpgradeIn(calls []string) string {
+	for _, c := range calls {
+		if strings.HasPrefix(c, "helm upgrade") {
+			return c
+		}
+	}
+
+	return ""
+}
+
 func TestInstallLeavesAPersonsHoldAlone(t *testing.T) {
-	up := installIntoLane(t, secretTable("wallet-emp-jdoe", "gemaal.io/keep-until=20261215T000000Z"))
-	assert.NotContains(t, up, "keep-until=null")
+	calls, err := installIntoLane(t, secretTable("wallet-emp-jdoe", "gemaal.io/keep-until=20261215T000000Z"), nil)
+	require.NoError(t, err)
+	assert.Empty(t, labelCalls(calls))
 }
 
 func TestInstallWithoutAReleaseSecretWarnsAndContinues(t *testing.T) {
-	up := installIntoLane(t, "")
-	assert.NotContains(t, up, "=null")
+	calls, err := installIntoLane(t, "", nil)
+	require.NoError(t, err)
+	assert.Empty(t, labelCalls(calls))
+}
+
+func TestInstallSurvivesAFailedHoldRemoval(t *testing.T) {
+	calls, err := installIntoLane(t, secretTable("wallet-emp-jdoe", "gemaal.io/sleep-hold=wake", "gemaal.io/keep-until=20261215T000000Z"), errors.New("forbidden"))
+	require.NoError(t, err, "a failed label write only warns")
+	assert.Len(t, labelCalls(calls), 1)
 }
 
 func TestInstallReadsOnlyItsOwnReleaseSecretByName(t *testing.T) {
-	s := laneStub("v4.3.0")
-	s.on("kubectl get secrets", "", nil)
-
-	require.NoError(t, (&Cluster{Runner: s}).Install(context.Background(), testNS,
-		Install{Release: "wallet-emp-jdoe", Chart: "chart.tgz", Lane: testLane}))
+	calls, err := installIntoLane(t, secretTable("wallet-emp-jdoe", "gemaal.io/sleep-hold=true"), nil)
+	require.NoError(t, err)
 
 	var got string
 
-	for _, c := range s.joined() {
+	for _, c := range calls {
 		if strings.Contains(c, "get secrets") {
 			got = c
 		}
