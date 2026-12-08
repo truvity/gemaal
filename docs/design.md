@@ -167,7 +167,10 @@ refuse to sleep.
   (`20060102T150405Z`), at `now + --hold` (default **7 days**). That is
   exactly the object, key and format the engine's ledger reads and its
   own Checkout/Extend write (`pkg/engine/view.go`: `mergeLedger`,
-  `StampKeepUntil`). The hold never shortens a longer one a person set.
+  `StampKeepUntil`). Both sleep and wake write where `keep-until` is absent or ours; a
+  foreign hold that is longer or equal, or does not parse, is left alone,
+  and an earlier or expired one is extended and becomes ours, so neither
+  ever shortens a person's hold.
   It is marked with `gemaal.io/sleep-hold=<the keep-until value sleep
   wrote>`, so a hold is sleep's own only while `keep-until` still equals
   what the marker names: a value overwritten since (a person's checkout,
@@ -201,12 +204,12 @@ refuse to sleep.
   wake is simply run again). If the database does not come back, no
   workload is scaled up. A workload that already runs is left alone and
   only loses its stale record. Wake also replaces sleep's hold with a
-  grace (`--hold`, 14 hours by default, `0` clears it; marker `g` plus the
-  grace's value): the engine's clock is the last *helm* activity, which a
+  grace (`--hold`, 14 hours by default, `0` clears it; marked like sleep's
+  hold): the engine's clock is the last *helm* activity, which a
   wake is not, so removing the hold outright would hand a freshly woken
   lane to the next TTL tick. A hold a person set is left alone, a wake of a
   lane that is not asleep writes no hold, and a second wake does not
-  extend a grace. A lane install ends a hold of ours: Helm 4 merges the
+  extend a grace (the lane is no longer asleep). A lane install ends a hold of ours: Helm 4 merges the
   previous revision's Secret labels into the next one, so after a
   successful install the `keep-until` and `sleep-hold` labels are removed
   from the release's newest Secret while the marker still names the

@@ -214,6 +214,14 @@ func (c *Cluster) wake(
 		asleep = asleep || workloads[i].hasNote
 	}
 
+	// Whether the lane was asleep when this wake began decides whether the
+	// hold is replaced: a wake of a lane that is not asleep writes none.
+	wasAsleep := asleep
+
+	for _, cl := range clusters {
+		wasAsleep = wasAsleep || cl.Hibernation != ""
+	}
+
 	for _, cl := range clusters {
 		if err := c.resume(ctx, namespace, cl, asleep, report); err != nil {
 			errs = append(errs, err)
@@ -235,8 +243,10 @@ func (c *Cluster) wake(
 		return errs
 	}
 
-	if err := c.releaseHold(ctx, namespace, lane, report); err != nil {
-		errs = append(errs, fmt.Errorf("replace the sleep hold of lane %s: %w", lane, err))
+	if wasAsleep {
+		if err := c.releaseHold(ctx, namespace, lane, report); err != nil {
+			errs = append(errs, fmt.Errorf("replace the sleep hold of lane %s: %w", lane, err))
+		}
 	}
 
 	return errs
