@@ -80,7 +80,8 @@ func clearTenantEnv(t *testing.T) {
 
 	for _, k := range []string{
 		harness.EnvNamespace, harness.EnvRelease, harness.EnvKubecontext,
-		harness.EnvCIRunNumber, harness.EnvCIRunAttempt, identity.EnvEmail,
+		harness.EnvCIRunNumber, harness.EnvCIRunAttempt, harness.EnvCIRunID, identity.EnvEmail,
+		harness.EnvLane, harness.EnvLanes, harness.EnvTestNamespace,
 	} {
 		t.Setenv(k, "")
 	}
@@ -122,7 +123,7 @@ func TestHelpListsTenantCommands(t *testing.T) {
 	out, err := runCLI(t, "--help")
 	require.NoError(t, err)
 
-	for _, name := range []string{"whoami", "install", "uninstall"} {
+	for _, name := range []string{"whoami", "install", "uninstall", "sleep", "wake"} {
 		assert.Contains(t, out, name)
 	}
 }
