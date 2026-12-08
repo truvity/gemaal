@@ -3,6 +3,57 @@
 One heading per release; full detail lives in the [release
 notes](https://github.com/truvity/gemaal/releases) and the git history.
 
+## v0.28.0
+
+- **Feature: lanes (opt-in, off by default).** One namespace per
+  installation, `<vendor>-<project>-<customer>-test`, shared by every
+  **lane**: `emp-<slug>` for a person, `ci-<GITHUB_RUN_ID>` for CI (no
+  attempt suffix, so a re-run reuses its lane). Releases are derived from
+  the lane: `<app>-<lane>`, `<app>-<lane>-infra`, `<app>-<lane>-db`, and
+  every release of the lane is stamped `gemaal.io/execution-id=<lane>`.
+  Switches: `lanes: true` and `testNamespace:` in gemaal.yaml (the
+  namespace must end in `-test`), `GEMAAL_LANES`, `GEMAAL_LANE`,
+  `GEMAAL_TEST_NAMESPACE`, and `--lanes`, `--lane`, `--test-namespace` on
+  every tenant command of `gemaalctl`; `lanes` alone keeps today's
+  namespaces with lane-derived release names. A repository that sets
+  nothing resolves exactly as before. In lane mode an explicit release or
+  namespace that is not the lane's is refused (`GEMAAL_LANES_OVERRIDE=true`
+  keeps one on purpose, with a warning), a lane is at most 39 characters
+  and an employee slug may not end in `-db` or `-infra`, and a held claim
+  never allocates `<release>-2`. `gemaalctl whoami` prints where each
+  value came from. The deployed engine is unchanged: its sweeps still
+  attribute only `emp-` plus five lowercase letters and `ci-<digits>`, so
+  other lane names work but are not swept yet.
+- **Feature: `gemaalctl sleep` and `gemaalctl wake`** for an employee lane
+  (lane mode required; a CI lane refuses). Sleep stamps a keep-until hold
+  on the newest release Secret of every release of the lane (`--hold`,
+  7 days by default, at most 7 days, never shortening a longer hold, and
+  `--hold 0` is an error), then scales the lane's Deployments and
+  StatefulSets to zero (the replicas are recorded in
+  `gemaal.io/replicas-before-sleep`) and hibernates its CloudNativePG
+  Clusters once every workload is down. Nothing is deleted. Sleep refuses,
+  changing nothing, when the lane has workloads but no release Secret to
+  carry the hold. Wake removes the hibernation, waits for the database to be
+  Ready (5 minutes by default) before it restores any replicas, and replaces
+  sleep's hold with a grace (`--hold`, 14 hours by default, `0` clears); it
+  keeps a person's longer hold that sleep had extended, and refuses before
+  it touches anything when CNPG discovery or listing fails for any reason
+  but the API being absent. A lane install (and `harness.Suite`) wakes a
+  slept lane first and ends the sleep hold afterwards. The role that runs
+  them needs `get`, `list` and `patch` on the release Secrets of the
+  namespace and on CNPG Clusters, and `patch` on deployments, statefulsets
+  and their `scale` subresources; see docs/reference.md.
+- `harness`: `Tenant.ExecutionID` and `Tenant.Lane` reach the deploy
+  helpers (`DeployPair`, `DeployInfra`, `DeployApp`), and Helm 4 installs of
+  an employee lane in a `-test` namespace pass `--server-side=true
+  --force-conflicts`. New public API: `harness.ResolveLane`, `ReleaseName`,
+  `Cluster.SleepLane` / `WakeLane`, among others (docs/design.md).
+- CI: a `Kind` workflow runs the real-cluster harness tests on a hosted kind
+  cluster against Helm 3 and Helm 4 (`just test-kind`).
+- `github.com/truvity/sluis` bumped to v1.90.0. The Auto Release workflow
+  moves to ci-workflows v7.3.1 and every patch now goes through a release PR
+  (`changelog-heading: always`).
+
 ## v0.27.0
 
 - **Feature: the database release joins the ring.** `<release>-db` (a
