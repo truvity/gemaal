@@ -85,6 +85,7 @@ func clearTenantEnv(t *testing.T) {
 
 	for _, k := range []string{
 		EnvNamespace, EnvRelease, EnvKubecontext, EnvServer, EnvCIRunNumber, EnvCIRunAttempt,
+		EnvCIRunID, EnvLane, EnvLanes, EnvTestNamespace,
 		EnvSkipBuild, EnvSkipDeploy, EnvSkipDestroy, EnvKeep, EnvTier,
 	} {
 		t.Setenv(k, "")
