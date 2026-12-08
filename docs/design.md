@@ -170,7 +170,11 @@ refuse to sleep.
   `StampKeepUntil`). Both sleep and wake write where `keep-until` is absent or ours; a
   foreign hold that is longer or equal, or does not parse, is left alone,
   and an earlier or expired one is extended and becomes ours, so neither
-  ever shortens a person's hold.
+  ever shortens a person's hold. The foreign hold an extension replaces is
+  saved in `gemaal.io/sleep-hold-prev`; ending the hold (a lane install, or
+  a wake with `--hold 0`) puts it back when it is still in the future,
+  removes keep-until otherwise, and always removes the marker and the saved
+  value.
   It is marked with `gemaal.io/sleep-hold=<the keep-until value sleep
   wrote>`, so a hold is sleep's own only while `keep-until` still equals
   what the marker names: a value overwritten since (a person's checkout,

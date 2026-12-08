@@ -14,6 +14,7 @@ import (
 const (
 	keepKey = "gemaal.io/keep-until"
 	markKey = "gemaal.io/sleep-hold"
+	prevKey = "gemaal.io/sleep-hold-prev"
 )
 
 func stamp(d time.Duration) string { return testNow.Add(d).UTC().Format(KeepUntilLayout) }
@@ -554,4 +555,94 @@ func TestWakeExtendsAnEarlierForeignHoldToTheGrace(t *testing.T) {
 	keep, mark := holdLabelsOf(f, "wallet-emp-jdoe")
 	assert.Equal(t, stamp(14*time.Hour), keep)
 	assert.Equal(t, keep, mark)
+}
+
+func TestSleepSavesTheForeignHoldItExtends(t *testing.T) {
+	f := laneKube()
+	t1 := stamp(time.Hour)
+	f.newest("wallet-emp-jdoe").labels[keepKey] = t1
+
+	_, err := newSleepCluster(f).SleepLane(context.Background(), "ns-test", testLane)
+	require.NoError(t, err)
+
+	sec := f.newest("wallet-emp-jdoe")
+	assert.Equal(t, stamp(7*24*time.Hour), sec.labels[keepKey], "extended: the sleep is protected")
+	assert.Equal(t, t1, sec.labels[prevKey], "and the person's hold is saved")
+	assert.NotContains(t, f.newest("wallet-emp-jdoe-db").labels, prevKey, "no foreign hold, nothing saved")
+}
+
+func TestEndingTheHoldGivesBackAForeignHold(t *testing.T) {
+	c := &Cluster{clock: func() time.Time { return time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC) }}
+	mine := "20261215T000000Z"
+
+	cases := map[string]struct {
+		labels     map[string]string
+		wantSet    map[string]string
+		wantRemove []string
+	}{
+		"a foreign hold still in the future is restored": {
+			labels:     map[string]string{keepKey: mine, markKey: mine, prevKey: "20261209T000000Z"},
+			wantSet:    map[string]string{keepKey: "20261209T000000Z"},
+			wantRemove: []string{markKey, prevKey},
+		},
+		"a foreign hold in the past is removed with ours": {
+			labels:     map[string]string{keepKey: mine, markKey: mine, prevKey: "20261201T000000Z"},
+			wantRemove: []string{keepKey, markKey, prevKey},
+		},
+		"no foreign hold: removed": {
+			labels:     map[string]string{keepKey: mine, markKey: mine},
+			wantRemove: []string{keepKey, markKey, prevKey},
+		},
+		"a marker mismatch leaves keep-until alone": {
+			labels:     map[string]string{keepKey: "20270101T000000Z", markKey: mine, prevKey: "20261209T000000Z"},
+			wantRemove: []string{markKey, prevKey},
+		},
+		"no marker: nothing": {
+			labels: map[string]string{keepKey: mine},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			set, remove, _ := c.endHoldLabels(tc.labels)
+			assert.Equal(t, tc.wantSet, set)
+			assert.Equal(t, tc.wantRemove, remove)
+		})
+	}
+}
+
+func TestInstallRestoresAForeignHoldStillAhead(t *testing.T) {
+	future := time.Now().Add(48 * time.Hour).UTC().Format(KeepUntilLayout)
+	mine := "20991231T000000Z"
+
+	calls, err := installIntoLane(t, secretTable("wallet-emp-jdoe",
+		"gemaal.io/keep-until="+mine, "gemaal.io/sleep-hold="+mine, "gemaal.io/sleep-hold-prev="+future), nil)
+	require.NoError(t, err)
+
+	labels := labelCalls(calls)
+	require.NotEmpty(t, labels)
+	assert.Contains(t, labels[len(labels)-1], "gemaal.io/keep-until="+future)
+	assert.Contains(t, labels[len(labels)-1], "gemaal.io/sleep-hold- gemaal.io/sleep-hold-prev-")
+}
+
+func TestWakeThatClearsTheHoldRestoresAForeignOne(t *testing.T) {
+	f := laneKube()
+	t1 := stamp(3 * time.Hour)
+	f.newest("wallet-emp-jdoe").labels[keepKey] = t1
+
+	c := newSleepCluster(f)
+
+	_, err := c.SleepLane(context.Background(), "ns-test", testLane)
+	require.NoError(t, err)
+
+	c.WakeHold = -1
+
+	_, err = c.WakeLane(context.Background(), "ns-test", testLane)
+	require.NoError(t, err)
+
+	sec := f.newest("wallet-emp-jdoe")
+	assert.Equal(t, t1, sec.labels[keepKey])
+	assert.NotContains(t, sec.labels, markKey)
+	assert.NotContains(t, sec.labels, prevKey)
+	assert.NotContains(t, f.newest("wallet-emp-jdoe-db").labels, keepKey, "ours alone: removed")
 }
