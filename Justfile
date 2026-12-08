@@ -17,6 +17,32 @@ test:
     # The Pulumi packages under deploy/pulumi are each their own Go module.
     for m in deploy/pulumi/*/; do (cd "$m" && test -z "$(gofmt -l .)" && go vet ./... && go test -count=1 ./...); done
 
+# Run the real-kind integration tests (the harness tests that talk to an
+# actual cluster, named *AgainstRealKind*). They SKIP when
+# GEMAAL_TEST_KIND_KUBECONFIG is unset, which would let a CI job go green
+# having proven nothing — so this recipe refuses to run without it, and
+# fails if any matched test still reported SKIP. Needs a kind cluster,
+# kubectl and helm on PATH; CI supplies them (.github/workflows/kind.yaml),
+# never create the cluster from here.
+test-kind:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -z "${GEMAAL_TEST_KIND_KUBECONFIG:-}" ]; then
+        echo "ERROR: GEMAAL_TEST_KIND_KUBECONFIG is unset; the kind tests would skip, proving nothing" >&2
+        exit 1
+    fi
+    out="$(mktemp)"
+    trap 'rm -f "$out"' EXIT
+    go test ./pkg/harness/... -run 'AgainstRealKind' -count=1 -v 2>&1 | tee "$out"
+    if grep -q -e '--- SKIP' "$out"; then
+        echo "ERROR: a real-kind test was skipped" >&2
+        exit 1
+    fi
+    if ! grep -q -e '--- PASS' "$out"; then
+        echo "ERROR: no real-kind test ran" >&2
+        exit 1
+    fi
+
 # Run linters. `config verify` first: `run` accepts unknown top-level keys
 # silently, so a settings block in the wrong place is otherwise invisible.
 lint:

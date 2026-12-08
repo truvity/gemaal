@@ -1,0 +1,78 @@
+# Runs the harness tests that need a REAL cluster (the *AgainstRealKind*
+# tests, gated by GEMAAL_TEST_KIND_KUBECONFIG). ci.yaml never sets that
+# variable, so there they always SKIP and prove nothing; this job creates
+# a throwaway kind cluster on a GitHub-hosted runner and runs them for
+# real, against a helm 4 (what devbox.json pins) and a helm 3 client.
+#
+# Third-party actions are pinned by COMMIT SHA (tag noted inline), as in
+# the other workflows of this repository. The cluster exists only inside
+# this job; nothing here touches a machine's own kind cluster.
+#
+# Hosted runner on purpose: this is a public repository, where the estate's
+# own runners are refused, and the job needs a Docker daemon for kind.
+name: Kind
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kind-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kind:
+    name: kind (helm ${{ matrix.helm }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # v4.3.0 matches kubernetes-helm in devbox.json; keep them together.
+        # The v3 leg guards the helm 3 client that users still run.
+        helm: [v4.3.0, v3.22.2]
+    env:
+      # Same toolchain settings as devbox.json's env.
+      CGO_ENABLED: "0"
+      GOEXPERIMENT: jsonv2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ matrix.helm }}
+
+      # Same just as devbox.json (just 1.58.0).
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+        with:
+          just-version: 1.58.0
+
+      # Also installs kubectl, which the tests shell out to.
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          cluster_name: gemaal-it
+
+      - name: Show client versions
+        run: |
+          helm version
+          kubectl version --client
+          kubectl --kubeconfig "$HOME/.kube/config" get nodes
+
+      - name: Real-kind harness tests
+        env:
+          GEMAAL_TEST_KIND_KUBECONFIG: ${{ github.workspace }}/kind-kubeconfig
+        run: |
+          kind get kubeconfig --name gemaal-it > "$GEMAAL_TEST_KIND_KUBECONFIG"
+          chmod 600 "$GEMAAL_TEST_KIND_KUBECONFIG"
+          just test-kind
