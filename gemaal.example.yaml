@@ -10,7 +10,9 @@ personalNamespace: emp-{slug}
 # behaviour until it is on). One namespace per installation, shared by
 # every lane: emp-<slug> for a person, ci-<GITHUB_RUN_ID> for a CI run
 # (no attempt: a re-run reuses its lane). Releases become <app>-<lane>,
-# <app>-<lane>-infra and <app>-<lane>-db. GEMAAL_LANES overrides.
+# <app>-<lane>-infra and <app>-<lane>-db. GEMAAL_LANES (and --lanes=false)
+# overrides. In lane mode an explicit release or namespace that is not the
+# lane's is refused (GEMAAL_LANES_OVERRIDE=true keeps one, loudly).
 #lanes: true
 #
 # The installation's shared test namespace
