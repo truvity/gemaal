@@ -193,7 +193,8 @@ func DeployInfra(
 		Chart:       infraTgz,
 		ValuesFiles: valuesFiles,
 		Set:         set,
-		Labels:      Labels{ExecutionID: DefaultExecutionID(time.Now())},
+		Labels:      Labels{ExecutionID: tenant.ExecutionID(time.Now())},
+		Lane:        tenant.Lane,
 	})
 }
 
@@ -229,7 +230,7 @@ func DeployPair(
 		ValuesFiles: valuesFiles,
 		Set:         set,
 		Labels: Labels{
-			ExecutionID: DefaultExecutionID(time.Now()),
+			ExecutionID: tenant.ExecutionID(time.Now()),
 		},
 	})
 }
@@ -258,6 +259,7 @@ func DeployApp(
 		Chart:       appTgz,
 		ValuesFiles: valuesFiles,
 		Set:         set,
-		Labels:      Labels{ExecutionID: DefaultExecutionID(time.Now())},
+		Labels:      Labels{ExecutionID: tenant.ExecutionID(time.Now())},
+		Lane:        tenant.Lane,
 	})
 }
