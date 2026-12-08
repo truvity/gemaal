@@ -5,7 +5,7 @@ notes](https://github.com/truvity/gemaal/releases) and the git history.
 
 ## Unreleased
 
-- **Feature: `gemaalctl push-main`** publishes a build of master's charts
+- **Feature: `gemaalctl pipeline push-main`** publishes a build of master's charts
   to fixed preview repositories, `<chart repository>-main` (suffix:
   `charts.mainSuffix`), infra chart first and application chart last, so
   a devel master lane can always install the newest master build. The

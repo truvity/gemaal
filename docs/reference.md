@@ -19,7 +19,7 @@ and those disagree, the source is right.
 | `pipeline snapshot` | dev-loop artifact build — preview registry, no gates, working tree as-is |
 | `pipeline push-preview` | push packaged ring charts to the preview registry |
 | `pipeline release-stable` | gated stable release — five gates, then build + push in one run |
-| `push-main` (also `pipeline push-main`) | publish a build of master's charts to the fixed `<chart repository>-main` preview repositories — see below |
+| `pipeline push-main` | publish a build of master's charts to the fixed `<chart repository>-main` preview repositories — see below |
 
 `plan`, `checkout`, `extend` and `pipeline` all need `--server`
 (`GEMAAL_SERVER`) or `--config` (`GEMAAL_PIPELINE_CONFIG`) respectively.
@@ -28,10 +28,10 @@ identity evidence chain — never passed in, so there is no `--project` or
 `--suffix` either; the nearest command to a `... up` invocation from
 another tool's CLI is `install`.
 
-### `gemaalctl push-main`
+### `gemaalctl pipeline push-main`
 
 ```
-gemaalctl push-main --config pipeline.yaml [--force-ref]
+gemaalctl pipeline push-main --config pipeline.yaml [--force-ref]
 ```
 
 Publishes the charts of a build of master under names that never change,

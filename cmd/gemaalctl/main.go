@@ -86,10 +86,8 @@ func pipelineAction(flow func(context.Context, *pipeline.Pipeline) error) cli.Ac
 	}
 }
 
-// pushMainCommand is `push-main`: publish the snapshot's charts under the
-// fixed <chart repository>-main names. It is wired twice — beside the other
-// pipeline flows and at the top level, where a CI step spells it
-// `gemaalctl push-main` — from one definition.
+// pushMainCommand is `pipeline push-main`: publish the snapshot's charts
+// under the fixed <chart repository>-main names.
 func pushMainCommand() *cli.Command {
 	return &cli.Command{
 		Name: "push-main",
@@ -134,7 +132,6 @@ func newCommand() *cli.Command {
 			installCommand(),
 			uninstallCommand(),
 			decommissionCommand(),
-			pushMainCommand(),
 			{
 				Name:  "plan",
 				Usage: "ask the service what housekeeping would do right now (no side effects)",

@@ -28,7 +28,7 @@ gemaalctl extend        --namespace … --release … --for …
 gemaalctl pipeline snapshot
 gemaalctl pipeline push-preview
 gemaalctl pipeline release-stable
-gemaalctl push-main     [--force-ref]   # also: gemaalctl pipeline push-main
+gemaalctl pipeline push-main [--force-ref]
 ```
 
 That is the whole of it. In particular:

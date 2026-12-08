@@ -47,25 +47,26 @@ func TestPipelineHelp(t *testing.T) {
 	assert.Contains(t, out.String(), "push-main")
 }
 
-// TestPushMainIsReachableTwoWays: `gemaalctl push-main` for a CI step and
-// `gemaalctl pipeline push-main` beside its siblings, one definition, and
-// neither starts from an unloadable configuration.
-func TestPushMainIsReachableTwoWays(t *testing.T) {
-	for _, path := range [][]string{{"push-main"}, {"pipeline", "push-main"}} {
-		argv := append(append([]string{"gemaalctl"}, path...), "--config", "/nonexistent/pipeline.yaml", "--force-ref")
-
-		err := newCommand().Run(context.Background(), argv)
-		require.Error(t, err, path)
-		assert.Contains(t, err.Error(), "read pipeline config", path)
-	}
+// TestPushMainRefusesBadConfig: push-main never starts from an
+// unloadable configuration, and it is a pipeline subcommand only.
+func TestPushMainRefusesBadConfig(t *testing.T) {
+	err := newCommand().Run(context.Background(), []string{
+		"gemaalctl", "pipeline", "push-main", "--config", "/nonexistent/pipeline.yaml", "--force-ref",
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "read pipeline config")
 
 	var out bytes.Buffer
 
 	cmd := newCommand()
 	cmd.Writer = &out
 
-	require.NoError(t, cmd.Run(context.Background(), []string{"gemaalctl", "push-main", "--help"}))
+	require.NoError(t, cmd.Run(context.Background(), []string{"gemaalctl", "pipeline", "push-main", "--help"}))
 	assert.Contains(t, out.String(), "--force-ref")
+
+	for _, c := range newCommand().Commands {
+		assert.NotEqual(t, "push-main", c.Name, "push-main lives under pipeline only")
+	}
 }
 
 // TestPipelineRefusesBadConfig proves a flow never starts from an
