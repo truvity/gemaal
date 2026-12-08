@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -336,4 +337,67 @@ func TestALaneNeverWalksTheAllocationLanes(t *testing.T) {
 	var held ErrTenantHeld
 	require.ErrorAs(t, err, &held, "a '-2' release would be no release of the lane: fail naming the holder instead")
 	assert.Equal(t, "wallet-emp-jdoe", got.Release)
+}
+
+// laneDist is a gitRoot whose dist/dms/charts holds both packaged charts.
+func laneDist(t *testing.T) string {
+	t.Helper()
+
+	gitRoot := t.TempDir()
+	dir := filepath.Join(gitRoot, "dist", "dms", "charts")
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+
+	for _, n := range []string{"dms-0.0.1-abc.tgz", "dms-infra-0.0.1-abc.tgz"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, n), nil, 0o600))
+	}
+
+	return gitRoot
+}
+
+// The deploy helpers are what harness.Suite calls: in lane mode each must
+// stamp the lane as the execution id (never local-<time>, which lane mode
+// refuses), wake the lane first, and force conflicts on Helm 4.
+func TestDeployHelpersInLaneMode(t *testing.T) {
+	tenant := Tenant{Namespace: testNS, Release: "dms-emp-jdoe", Lane: "emp-jdoe"}
+
+	for name, deploy := range map[string]func(*Cluster, string) error{
+		"DeployPair": func(c *Cluster, root string) error {
+			return DeployPair(context.Background(), c, tenant, root, "dms", nil, nil)
+		},
+		"DeployInfra": func(c *Cluster, root string) error {
+			return DeployInfra(context.Background(), c, tenant, root, "dms", nil, nil)
+		},
+		"DeployApp": func(c *Cluster, root string) error {
+			return DeployApp(context.Background(), c, tenant, root, "dms", nil, nil)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := laneStub("v4.3.0")
+			require.NoError(t, deploy(&Cluster{Runner: s}, laneDist(t)))
+
+			ups := helmUpgrades(s)
+			require.NotEmpty(t, ups)
+
+			for _, up := range ups {
+				assert.Contains(t, up, "gemaal.io/execution-id=emp-jdoe", up)
+				assert.NotContains(t, up, "local-", up)
+				assert.Contains(t, up, "--server-side=true --force-conflicts", up)
+			}
+
+			calls := s.joined()
+			assert.Less(t, index(calls, "kubectl get deployments,statefulsets"), index(calls, "helm upgrade"), "the lane is woken before helm runs")
+		})
+	}
+}
+
+func TestDeployHelpersOffLaneKeepTheLocalExecutionID(t *testing.T) {
+	s := laneStub("v4.3.0")
+	tenant := Tenant{Namespace: "ci-kind-suite", Release: "myapp"}
+
+	require.NoError(t, DeployApp(context.Background(), &Cluster{Runner: s}, tenant, laneDist(t), "dms", nil, nil))
+
+	ups := helmUpgrades(s)
+	require.Len(t, ups, 1)
+	assert.Contains(t, ups[0], "gemaal.io/execution-id=local-")
+	assert.NotContains(t, ups[0], "--force-conflicts")
 }
