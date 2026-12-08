@@ -138,8 +138,8 @@ type Cluster struct {
 	// when zero.
 	ForwardReadyTimeout time.Duration
 
-	// ForceConflicts adds helm's --force-conflicts to EVERY install
-	// (Helm 4 only). Normally unset: an install of an employee lane
+	// ForceConflicts adds helm's --server-side=true --force-conflicts to
+	// EVERY install (Helm 4 only). Normally unset: an install of an employee lane
 	// (Install.Lane) forces conflicts by itself, see lane_install.go.
 	ForceConflicts bool
 
@@ -293,7 +293,10 @@ func (c *Cluster) Install(ctx context.Context, namespace string, in Install) err
 	}
 
 	if c.forceConflicts(ctx, namespace, in.Lane) {
-		argv = append(argv, "--force-conflicts")
+		// --server-side=true is not optional: under the default "auto" Helm 4
+		// follows the previous release's method, and for a release Helm 3
+		// applied client-side it rejects --force-conflicts outright.
+		argv = append(argv, "--server-side=true", "--force-conflicts")
 	}
 
 	if len(labels) > 0 {

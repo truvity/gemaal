@@ -105,7 +105,7 @@ with a letter.
 attributes `<component>-ci-<digits>-db` and
 `<component>-emp-<5 lowercase letters>-db` only. Any other employee slug
 is a valid lane here — it installs, sleeps and wakes — but its orphans are
-not swept today. Widening the engine's grammar is tracked in INF-2365 and
+not swept today. Widening the engine's grammar is a platform follow-up and
 is not part of the client library.
 
 The switch is `lanes: true` in `gemaal.yaml` (or `GEMAAL_LANES`,
@@ -153,7 +153,7 @@ refuse to sleep.
 > below.** The engine (v0.27) does not know sleep: it expires a tenant on
 > the age of its newest release and nothing in it reads the replicas
 > annotation or the CNPG hibernation. Until the engine sleeps idle
-> employee lanes instead of deleting them (INF-2365, owned by the
+> employee lanes instead of deleting them (a platform follow-up, owned by the
 > platform), a lane slept past the tier TTL — an employee TTL of 14 hours
 > and an overnight sleep, say — would be deleted by the next sweep tick,
 > database included, were it not held.
@@ -206,14 +206,17 @@ refuse to sleep.
   them alike, and `Suite.run` wakes a slept lane even when it deploys
   nothing (`GEMAAL_TEST_SKIP_DEPLOY`). An install into an employee lane
   wakes it first — a hibernated database would stall the release's own
-  migrations — and, on Helm 4, passes `--force-conflicts`: Helm 4 applies
+  migrations — and, on Helm 4, passes `--server-side=true --force-conflicts`: Helm 4 applies
   server-side, where `spec.replicas` is owned by the `gemaal` manager
   after a sleep and a plain upgrade would fail on a conflict. The flag is
   only passed for an employee lane in the installation's `-test`
   namespace (or the lane's own personal namespace), never for a CI lane
   or an overridden namespace, because forcing takes fields from every
   other manager. A `helm version` probe that fails is a warning, not a
-  silent skip. Helm 3 applies client-side with a three-way merge that
+  silent skip. `--server-side=true` goes with it: under Helm 4's default
+  (`auto`) a release Helm 3 applied client-side would reject
+  `--force-conflicts` outright, so a lane upgrade moves such a release to
+  server-side apply. Helm 3 applies client-side with a three-way merge that
   re-asserts chart-set fields on its own. The kind job
   (`just test-kind`) proves both, and a release installed by Helm 3 and
   upgraded by Helm 4.

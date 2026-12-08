@@ -34,7 +34,7 @@ import (
 //     hold a person set, marked with <labelDomain>/sleep-hold=true when it
 //     is ours. Without that hold a slept lane is deleted at the next TTL
 //     tick, data included. Until the engine learns to sleep idle lanes
-//     instead of deleting them (INF-2365), the hold is the ONLY reason a
+//     instead of deleting them (a platform follow-up), the hold is the ONLY reason a
 //     slept lane's data survives. If the hold cannot be written, nothing
 //     is slept.
 //   - Sleep records each workload's current replicas in the annotation

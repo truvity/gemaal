@@ -67,7 +67,7 @@ default; with the switch on:
   50-character Cluster name cap), and an employee slug may not end in
   `-db` or `-infra`. The engine's sweeps attribute only `emp-` + 5
   lowercase letters and `ci-<digits>` today; other slugs work but are not
-  swept (INF-2365).
+  swept (a platform follow-up).
 - **Explicit values** must agree with the lane: a release that is not one
   of the lane's forms, or a namespace other than the configured test
   namespace, is refused (`GEMAAL_LANES_OVERRIDE=true` /
