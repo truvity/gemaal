@@ -44,6 +44,28 @@ func TestPipelineHelp(t *testing.T) {
 	assert.Contains(t, out.String(), "snapshot")
 	assert.Contains(t, out.String(), "push-preview")
 	assert.Contains(t, out.String(), "release-stable")
+	assert.Contains(t, out.String(), "push-main")
+}
+
+// TestPushMainIsReachableTwoWays: `gemaalctl push-main` for a CI step and
+// `gemaalctl pipeline push-main` beside its siblings, one definition, and
+// neither starts from an unloadable configuration.
+func TestPushMainIsReachableTwoWays(t *testing.T) {
+	for _, path := range [][]string{{"push-main"}, {"pipeline", "push-main"}} {
+		argv := append(append([]string{"gemaalctl"}, path...), "--config", "/nonexistent/pipeline.yaml", "--force-ref")
+
+		err := newCommand().Run(context.Background(), argv)
+		require.Error(t, err, path)
+		assert.Contains(t, err.Error(), "read pipeline config", path)
+	}
+
+	var out bytes.Buffer
+
+	cmd := newCommand()
+	cmd.Writer = &out
+
+	require.NoError(t, cmd.Run(context.Background(), []string{"gemaalctl", "push-main", "--help"}))
+	assert.Contains(t, out.String(), "--force-ref")
 }
 
 // TestPipelineRefusesBadConfig proves a flow never starts from an

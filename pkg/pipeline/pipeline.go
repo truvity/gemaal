@@ -78,6 +78,9 @@ type Pipeline struct {
 	// never pulls the scanner from a rate-limited upstream. The
 	// GEMAAL_SBOM_GENERATOR env wins over the config's sbomGenerator.
 	sbomGenerator string
+	// getenv reads the CI event environment (GITHUB_EVENT_NAME,
+	// GITHUB_REF) for push-main's ref guard. os.Getenv, replaced in tests.
+	getenv func(string) string
 }
 
 // New wires a Pipeline. runner executes every external command; stderr
@@ -94,7 +97,7 @@ func New(cfg *Config, runner Runner, log *slog.Logger, stderr io.Writer) *Pipeli
 		generator = strings.TrimSpace(cfg.SBOMGenerator)
 	}
 
-	return &Pipeline{cfg: cfg, runner: runner, log: log, stderr: stderr, ambient: ambient, sbomGenerator: generator}
+	return &Pipeline{cfg: cfg, runner: runner, log: log, stderr: stderr, ambient: ambient, sbomGenerator: generator, getenv: os.Getenv}
 }
 
 // errf writes operator-facing prose to stderr, mirroring the scripts'
@@ -250,6 +253,16 @@ func (p *Pipeline) packageCharts(ctx context.Context, env []string, version stri
 		return fmt.Errorf("create charts output dir: %w", err)
 	}
 
+	return p.packageChartSet(ctx, env, "", version, p.cfg.ChartsOut())
+}
+
+// packageChartSet is the packaging of packageCharts into outDir (passed to
+// helmctl as --output, so it is repo-relative or absolute and must already
+// exist). ring2 takes version. Every pinned chart takes the manifest's
+// version, unless pinnedVersion is set: push-main re-packages the build's
+// charts under a version of its own, and helmctl lets an explicit --version
+// win over the manifest's while keeping the manifest's values overlay.
+func (p *Pipeline) packageChartSet(ctx context.Context, env []string, pinnedVersion, version, outDir string) error {
 	if err := p.vendorDependencies(ctx, env, p.cfg.Charts.Ring2); err != nil {
 		return err
 	}
@@ -258,7 +271,7 @@ func (p *Pipeline) packageCharts(ctx context.Context, env []string, version stri
 		"package",
 		"--chart", p.cfg.Charts.Ring2.Path,
 		"--version", version,
-		"--output", p.cfg.ChartsOut(),
+		"--output", outDir,
 	); err != nil {
 		return err
 	}
@@ -269,12 +282,12 @@ func (p *Pipeline) packageCharts(ctx context.Context, env []string, version stri
 			return err
 		}
 
-		if err := p.packagePinned(ctx, env, ch); err != nil {
+		if err := p.packagePinned(ctx, env, ch, pinnedVersion, outDir); err != nil {
 			return err
 		}
 	}
 
-	return p.packagePinned(ctx, env, p.cfg.Charts.Ring3)
+	return p.packagePinned(ctx, env, p.cfg.Charts.Ring3, pinnedVersion, outDir)
 }
 
 func (p *Pipeline) vendorDependencies(ctx context.Context, env []string, ch Chart) error {
@@ -288,14 +301,21 @@ func (p *Pipeline) vendorDependencies(ctx context.Context, env []string, ch Char
 // packagePinned packages one chart from this build's release manifest,
 // which carries both the digest-pinned values and the version — so
 // nothing about the packaged chart can drift from the build that made it.
-func (p *Pipeline) packagePinned(ctx context.Context, env []string, ch Chart) error {
-	return p.run(ctx, env, p.cfg.Commands.Helmctl,
-		"package",
-		"--chart", ch.Path,
+// A non-empty version overrides the manifest's version (only push-main
+// does that); the values stay the manifest's.
+func (p *Pipeline) packagePinned(ctx context.Context, env []string, ch Chart, version, outDir string) error {
+	args := []string{"package", "--chart", ch.Path}
+	if version != "" {
+		args = append(args, "--version", version)
+	}
+
+	args = append(args,
 		"--manifest", p.cfg.ManifestPath(),
 		"--require-image-digests",
-		"--output", p.cfg.ChartsOut(),
+		"--output", outDir,
 	)
+
+	return p.run(ctx, env, p.cfg.Commands.Helmctl, args...)
 }
 
 // pushCharts publishes every packaged chart tarball to the destination
@@ -452,11 +472,18 @@ func (p *Pipeline) ecrLogin(ctx context.Context, env []string, dest Destination)
 // chart at the same commit must replace the earlier one. A release push
 // never sets it; its registry is immutable and a collision must fail.
 func (p *Pipeline) pushChart(ctx context.Context, env []string, dest Destination, name, tgz, version string, allowOverwrite bool) error {
+	return p.pushChartTo(ctx, env, dest, p.cfg.ChartRepository(name), name, tgz, version, allowOverwrite)
+}
+
+// pushChartTo is pushChart to an explicit repository: the chart keeps its
+// own name, the repository is where it lands (push-main publishes chart
+// <name> to <repository of name>-main).
+func (p *Pipeline) pushChartTo(ctx context.Context, env []string, dest Destination, repository, name, tgz, version string, allowOverwrite bool) error {
 	args := []string{
 		"push",
 		"--tgz", tgz,
 		"--registry", dest.Registry,
-		"--repository", p.cfg.ChartRepository(name),
+		"--repository", repository,
 	}
 	args = append(args, p.profileArgs(dest)...)
 	args = append(args,

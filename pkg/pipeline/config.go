@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"regexp"
 	"strings"
 	"time"
 
@@ -39,6 +40,13 @@ const stampFileName = ".release-type"
 // hang. A writer's window also spans its goreleaser run, so a contender
 // arriving mid-release on a slow build can hit this legitimately.
 const DefaultLockTimeout = 5 * time.Minute
+
+// DefaultMainSuffix is the default charts.mainSuffix: the repository
+// `push-main` publishes a chart's newest master build to is the chart's
+// own repository plus this.
+const DefaultMainSuffix = "-main"
+
+var mainSuffixPattern = regexp.MustCompile(`^[a-z0-9._-]+$`)
 
 // Destination is one registry + the AWS profile that may push to it.
 type Destination struct {
@@ -86,6 +94,10 @@ type Charts struct {
 	// RepositoryPrefix prefixes the OCI repository each chart pushes to:
 	// <prefix>/<chart name>. Default: <project>/charts.
 	RepositoryPrefix string `yaml:"repositoryPrefix"`
+	// MainSuffix is appended to a chart's repository by `push-main`:
+	// <prefix>/<chart name><suffix>, a fixed path that always holds the
+	// newest build of master. Default: -main.
+	MainSuffix string `yaml:"mainSuffix"`
 }
 
 // all returns every chart of the release in PUBLISH order: ring2, the
@@ -286,6 +298,10 @@ func (c *Config) applyDefaults() {
 		c.Charts.RepositoryPrefix = c.Project + "/charts"
 	}
 
+	if c.Charts.MainSuffix == "" {
+		c.Charts.MainSuffix = DefaultMainSuffix
+	}
+
 	if len(c.Commands.Goreleaser) == 0 {
 		c.Commands.Goreleaser = []string{"goreleaser"}
 	}
@@ -343,6 +359,11 @@ func (c *Config) validate() error {
 		if dest.Registry == "" || dest.Profile == "" {
 			return fmt.Errorf("pipeline config: registries.%s needs both registry and profile", name)
 		}
+	}
+
+	if !mainSuffixPattern.MatchString(c.Charts.MainSuffix) {
+		return fmt.Errorf("pipeline config: charts.mainSuffix %q must be lowercase letters, digits, '.', '_' or '-' (an ECR repository name segment)",
+			c.Charts.MainSuffix)
 	}
 
 	for name, ch := range map[string]Chart{"ring2": c.Charts.Ring2, "ring3": c.Charts.Ring3} {
@@ -404,3 +425,10 @@ func (c *Config) ManifestPath() string { return path.Join(c.DistDir, "chart-mani
 
 // ChartRepository is the OCI repository a chart pushes to.
 func (c *Config) ChartRepository(name string) string { return c.Charts.RepositoryPrefix + "/" + name }
+
+// MainChartRepository is the OCI repository `push-main` publishes a chart
+// to: the chart's ordinary repository plus the configured suffix (dms/charts/dms
+// becomes dms/charts/dms-main).
+func (c *Config) MainChartRepository(name string) string {
+	return c.ChartRepository(name) + c.Charts.MainSuffix
+}

@@ -72,27 +72,8 @@ func (p *Pipeline) PushPreview(ctx context.Context) error {
 	}
 
 	// 3. Provenance: the charts must have been PACKAGED for preview.
-	stamped, ok, err := readStamp(filepath.Join(stage, stampFileName))
-	if err != nil {
+	if err := p.requirePreviewStamp(filepath.Join(stage, stampFileName), chartsOut, rebuildHint); err != nil {
 		return err
-	}
-
-	if !ok {
-		p.errf("error: no %s — the charts in %s have unknown provenance\n", p.cfg.StampPath(), chartsOut)
-		p.errf("hint: rebuild with '%s'\n", rebuildHint)
-
-		return errors.New("charts have unknown provenance")
-	}
-
-	if stamped != StampPreview {
-		p.errf("error: packaged charts are stamped '%s', but this is the preview-only push.\n", stamped)
-		p.errf("       The ring3 chart bakes digest-pinned image refs (registry included) at package\n")
-		p.errf("       time, so publishing them here would point consumers at the '%s' registry.\n", stamped)
-		p.errf("       A stable chart set is pushed by its own gated build\n")
-		p.errf("       ('%s') and never passes through this flow.\n", p.cfg.Hints.Stable)
-		p.errf("hint: rebuild for preview with '%s'\n", rebuildHint)
-
-		return fmt.Errorf("charts are stamped %q, not %q", stamped, StampPreview)
 	}
 
 	// Stage + validation done — the shared dir no longer matters to this
@@ -133,6 +114,36 @@ func (p *Pipeline) PushPreview(ctx context.Context) error {
 		slog.String("version", sel.Version),
 		slog.Int("charts", len(sel.Extra)+2),
 		slog.String("registry", dest.Registry))
+
+	return nil
+}
+
+// requirePreviewStamp is the provenance gate shared by the preview pushes:
+// the stamp file must exist and say the charts were packaged for preview.
+// displayDir names the real charts output in the operator's message.
+func (p *Pipeline) requirePreviewStamp(stampFile, displayDir, rebuildHint string) error {
+	stamped, ok, err := readStamp(stampFile)
+	if err != nil {
+		return err
+	}
+
+	if !ok {
+		p.errf("error: no %s — the charts in %s have unknown provenance\n", p.cfg.StampPath(), displayDir)
+		p.errf("hint: rebuild with '%s'\n", rebuildHint)
+
+		return errors.New("charts have unknown provenance")
+	}
+
+	if stamped != StampPreview {
+		p.errf("error: packaged charts are stamped '%s', but this is the preview-only push.\n", stamped)
+		p.errf("       The ring3 chart bakes digest-pinned image refs (registry included) at package\n")
+		p.errf("       time, so publishing them here would point consumers at the '%s' registry.\n", stamped)
+		p.errf("       A stable chart set is pushed by its own gated build\n")
+		p.errf("       ('%s') and never passes through this flow.\n", p.cfg.Hints.Stable)
+		p.errf("hint: rebuild for preview with '%s'\n", rebuildHint)
+
+		return fmt.Errorf("charts are stamped %q, not %q", stamped, StampPreview)
+	}
 
 	return nil
 }

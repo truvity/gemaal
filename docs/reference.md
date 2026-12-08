@@ -19,6 +19,7 @@ and those disagree, the source is right.
 | `pipeline snapshot` | dev-loop artifact build — preview registry, no gates, working tree as-is |
 | `pipeline push-preview` | push packaged ring charts to the preview registry |
 | `pipeline release-stable` | gated stable release — five gates, then build + push in one run |
+| `push-main` (also `pipeline push-main`) | publish a build of master's charts to the fixed `<chart repository>-main` preview repositories — see below |
 
 `plan`, `checkout`, `extend` and `pipeline` all need `--server`
 (`GEMAAL_SERVER`) or `--config` (`GEMAAL_PIPELINE_CONFIG`) respectively.
@@ -26,6 +27,44 @@ and those disagree, the source is right.
 identity evidence chain — never passed in, so there is no `--project` or
 `--suffix` either; the nearest command to a `... up` invocation from
 another tool's CLI is `install`.
+
+### `gemaalctl push-main`
+
+```
+gemaalctl push-main --config pipeline.yaml [--force-ref]
+```
+
+Publishes the charts of a build of master under names that never change,
+so a devel "master lane" can always install the newest master build: the
+ring pair of `dms` goes to `dms/charts/dms-main-infra` and
+`dms/charts/dms-main` (each chart's repository, `charts.repositoryPrefix`
+plus its name, plus `-main`), the extras between them. The preview
+registry only; run it after `gemaalctl pipeline snapshot` has built the
+commit.
+
+- **Version.** `<next>-main.<commit time>.<sha7>`, for example
+  `1.4.3-main.20261208T134501Z.abc1234`. `<next>` is the patch after the
+  newest stable `<tagPrefix>vX.Y.Z` tag reachable from `HEAD` (`-rc.N`
+  tags are ignored; no tag at all gives `0.1.0`). The time is the
+  **committer** time of `HEAD` in UTC, fixed width, so builds of one
+  `<next>` sort by commit and not by when CI published them; by semver the
+  build is above the previous release and below `<next>` itself.
+- **Ref guard.** Refuses unless `GITHUB_EVENT_NAME=push` and
+  `GITHUB_REF=refs/heads/<releaseBranch>` (`master` by default).
+  `--force-ref` skips that, for trying it from a laptop.
+- **Same packaging as every other flow.** Under the chart lock it requires
+  one coherent chart set from the snapshot (one tarball per configured
+  chart, one version), the `preview` stamp, and a manifest of the same
+  version; it vendors the dependencies of charts with
+  `vendorDependencies` (`helm dependency update`), re-packages every chart
+  at the main version into a private directory (the manifest's digest-pinned
+  values kept), and checks that set again, all before the registry login.
+  Pushes then go infra chart first, extras, application chart last, each
+  with `--allow-overwrite` (a re-run of one commit publishes the same
+  version again). `dist` is not touched.
+- **Suffix.** `charts.mainSuffix` in `pipeline.yaml`, default `-main`.
+- The repositories must already exist: an OCI push cannot create an ECR
+  repository.
 
 ## The `GEMAAL_TEST_*` contract
 

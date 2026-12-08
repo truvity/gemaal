@@ -86,6 +86,35 @@ func pipelineAction(flow func(context.Context, *pipeline.Pipeline) error) cli.Ac
 	}
 }
 
+// pushMainCommand is `push-main`: publish the snapshot's charts under the
+// fixed <chart repository>-main names. It is wired twice — beside the other
+// pipeline flows and at the top level, where a CI step spells it
+// `gemaalctl push-main` — from one definition.
+func pushMainCommand() *cli.Command {
+	return &cli.Command{
+		Name: "push-main",
+		Usage: "publish the charts of a build of master to the fixed <chart repository>-main " +
+			"preview repositories, at <next>-main.<commit time>.<sha7> — refuses anything but a push to master",
+		Flags: []cli.Flag{
+			pipelineConfigFlag(),
+			&cli.BoolFlag{
+				Name:  "force-ref",
+				Usage: "skip the GITHUB_EVENT_NAME=push / GITHUB_REF=refs/heads/master check (local testing only)",
+			},
+		},
+		Action: func(ctx context.Context, cmd *cli.Command) error {
+			cfg, err := pipeline.Load(cmd.String("config"))
+			if err != nil {
+				return err
+			}
+
+			p := pipeline.New(cfg, pipeline.ExecRunner{}, slog.Default(), os.Stderr)
+
+			return p.PushMain(ctx, pipeline.PushMainOptions{ForceRef: cmd.Bool("force-ref")})
+		},
+	}
+}
+
 func newCommand() *cli.Command {
 	return &cli.Command{
 		Name:    "gemaalctl",
@@ -105,6 +134,7 @@ func newCommand() *cli.Command {
 			installCommand(),
 			uninstallCommand(),
 			decommissionCommand(),
+			pushMainCommand(),
 			{
 				Name:  "plan",
 				Usage: "ask the service what housekeeping would do right now (no side effects)",
@@ -228,6 +258,7 @@ func newCommand() *cli.Command {
 							return p.ReleaseStable(ctx)
 						}),
 					},
+					pushMainCommand(),
 				},
 			},
 		},
