@@ -92,8 +92,12 @@ GEMAAL_CNPG_PROBE_STALL_AFTER=3m        # how long the phase must hold, unbroken
 ```
 
 (or `Cluster.CNPGProbeStall{Recreate, After}`). While helm waits, a stall
-that holds for the whole window deletes the primary pod the Cluster
-status names, once per `Cluster` value, and logs
+that holds for the whole window (floor 1m; a failed poll, a missing
+Cluster or a long silence restarts it, as does every new `Install`)
+deletes the primary pod the Cluster status names, with a uid precondition
+(`kubectl delete --raw`, so a pod replaced in the meantime is refused),
+once per `Cluster` value, and a failed delete attempt still counts as that
+one, and logs
 `cnpg_probe_stall_pod_recreated` with namespace, cluster, pod, node and
 elapsed time. If the stall comes back, the install fails with a
 `CNPGProbeStallError` naming the node; there is no second deletion.

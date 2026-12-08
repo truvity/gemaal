@@ -15,8 +15,10 @@ notes](https://github.com/truvity/gemaal/releases) and the git history.
   `Cluster.CNPGProbeStall.Recreate`), `Cluster.Install` watches the
   namespace's CNPG Clusters while helm waits: when `.status.phase` is
   `Instance Status Extraction Error: ...` continuously for 3m
-  (`GEMAAL_CNPG_PROBE_STALL_AFTER` / `CNPGProbeStall.After`), it deletes the
-  primary pod the status names, once, and logs
+  (`GEMAAL_CNPG_PROBE_STALL_AFTER` / `CNPGProbeStall.After`, floor 1m; a
+  failed poll or any gap restarts the window), it deletes the primary pod
+  the status names, once (claimed before the attempt, with a uid
+  precondition, never retried), and logs
   `cnpg_probe_stall_pod_recreated` (namespace, cluster, pod, node, elapsed).
   A second stall fails the install with a `CNPGProbeStallError` naming the
   node and deletes nothing. It acts only in `ci-*` and `emp-*` namespaces
@@ -26,6 +28,9 @@ notes](https://github.com/truvity/gemaal/releases) and the git history.
   Clusters (rendered by `<release>`, `<release>-infra` or `<release>-db`,
   and carrying no other lane's `execution-id`), never another lane's in a
   shared `-test` namespace.
+- `ExecRunner` now stops a cancelled command with SIGTERM (its process
+  group when stdin is not a terminal) and waits 30s before killing it, so a
+  cancelled `helm --wait` can release its lock.
 - Chart: optional `rbac.cnpgProbeStall` (off by default): a ClusterRole with
   get/list on `clusters.postgresql.cnpg.io` and get/list/delete on pods,
   bound by one RoleBinding per listed `ci-*`/`emp-*`/`*-test` namespace to the CI

@@ -91,6 +91,8 @@ chart-lint:
         --set rbac.sweep.enabled=true \
         --set exposure.enabled=true \
         --set exposure.hostname=gemaal.example.com)
+    diff -u tests/golden/gemaal/probe-stall.yaml <(helm template gemaal charts/gemaal \
+        --values tests/values/gemaal/probe-stall.yaml)
     # config.tierLabel has no default: the chart as shipped must not render.
     if helm template gemaal charts/gemaal >/dev/null 2>&1; then
         echo "ERROR: gemaal rendered without config.tierLabel" >&2
@@ -113,6 +115,8 @@ golden:
         --set rbac.sweep.enabled=true \
         --set exposure.enabled=true \
         --set exposure.hostname=gemaal.example.com >tests/golden/gemaal/full.yaml
+    helm template gemaal charts/gemaal \
+        --values tests/values/gemaal/probe-stall.yaml >tests/golden/gemaal/probe-stall.yaml
 
 check: build test lint chart-lint leak-canary
 

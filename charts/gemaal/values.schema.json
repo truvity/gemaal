@@ -72,6 +72,8 @@
               "items": {
                 "type": "object",
                 "required": ["kind", "name"],
+                "if": { "properties": { "kind": { "const": "ServiceAccount" } } },
+                "then": { "required": ["namespace"], "properties": { "namespace": { "minLength": 1 } } },
                 "properties": {
                   "kind": { "enum": ["ServiceAccount", "User", "Group"] },
                   "name": { "type": "string", "minLength": 1 },

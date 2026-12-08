@@ -1,0 +1,6 @@
+rbac:
+  cnpgProbeStall:
+    enabled: true
+    subjects:
+      - kind: Group
+        name: ci-runners

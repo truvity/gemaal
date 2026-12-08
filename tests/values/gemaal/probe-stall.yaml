@@ -1,0 +1,14 @@
+config:
+  tierLabel: example.com/tier
+rbac:
+  cnpgProbeStall:
+    enabled: true
+    namespaces:
+      - ci-example-app
+      - emp-jdoe
+      - wallet-pr-app-test
+      - wallet-pr-app-test
+    subjects:
+      - kind: ServiceAccount
+        name: ci-runner
+        namespace: ci-runners

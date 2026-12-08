@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // Runner executes external commands (helm, kubectl). The cluster helpers
@@ -26,12 +27,37 @@ type Runner interface {
 // terminal.
 type ExecRunner struct{}
 
+// execWaitDelay is how long a cancelled command gets, after SIGTERM, to
+// clean up (helm releasing its release lock) before it is killed.
+const execWaitDelay = 30 * time.Second
+
 func (ExecRunner) command(ctx context.Context, argv []string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Stderr = os.Stderr
 	cmd.Stdin = os.Stdin
 
+	// A cancelled command is asked to stop (SIGTERM), not killed: a
+	// SIGKILLed `helm --wait` cannot release its lock and leaves the
+	// release pending-install. Only after execWaitDelay does it die.
+	cmd.WaitDelay = execWaitDelay
+	setupCancel(cmd, !stdinIsTerminal())
+
 	return cmd
+}
+
+// stdinIsTerminal reports whether stdin is a real terminal (a character
+// device that is not /dev/null). A command that may read a terminal must
+// stay in the shell's foreground process group; everything else (CI) is
+// put in its own group so its children get the SIGTERM too.
+func stdinIsTerminal() bool {
+	fi, err := os.Stdin.Stat()
+	if err != nil || fi.Mode()&os.ModeCharDevice == 0 {
+		return false
+	}
+
+	null, err := os.Stat(os.DevNull)
+
+	return err != nil || !os.SameFile(fi, null)
 }
 
 // Run implements Runner.
