@@ -48,6 +48,11 @@ const DefaultWakeHold = 14 * time.Hour
 // revision, so an upgrade does not drop either label.
 const LabelSleepHold = "sleep-hold"
 
+// LabelSleepHoldPrev (under the label domain) saves the foreign keep-until
+// our hold extended, so ending the hold gives it back while it is still in
+// the future instead of dropping a person's hold along with ours.
+const LabelSleepHoldPrev = "sleep-hold-prev"
+
 type holdState int
 
 const (
@@ -192,24 +197,39 @@ func (c *Cluster) endHold(ctx context.Context, namespace, release string) {
 
 	s := secrets[0]
 
-	var remove []string
-
-	switch c.holdOf(s.labels) {
-	case holdNone:
+	set, remove, _ := c.endHoldLabels(s.labels)
+	if len(set) == 0 && len(remove) == 0 {
 		return
-	case holdOurs:
-		remove = []string{c.keepUntilKey(), c.sleepHoldKey()}
-	case holdStale:
-		remove = []string{c.sleepHoldKey()} // keep-until is somebody else's now
 	}
 
-	if err := c.writeLabels(ctx, namespace, s.name, nil, remove...); err != nil {
+	if err := c.writeLabels(ctx, namespace, s.name, set, remove...); err != nil {
 		fmt.Fprintf(os.Stderr, "harness: WARNING: could not end the sleep hold on %s/%s (%v); the lane stays held until it expires\n", namespace, s.name, err)
 	}
 }
 
 func (c *Cluster) keepUntilKey() string { return c.labelDomain() + "/keep-until" }
 func (c *Cluster) sleepHoldKey() string { return c.labelDomain() + "/" + LabelSleepHold }
+func (c *Cluster) prevHoldKey() string  { return c.labelDomain() + "/" + LabelSleepHoldPrev }
+
+// endHoldLabels is what ends a hold of ours on one Secret: set (the foreign
+// hold we extended, restored when it is still in the future) and remove.
+// On a marker match keep-until goes back to the saved value if that is
+// still ahead, else it is removed; the marker and the saved value always
+// go. On a mismatch keep-until is somebody else's: only our labels go.
+func (c *Cluster) endHoldLabels(labels map[string]string) (set map[string]string, remove []string, ours bool) {
+	switch c.holdOf(labels) {
+	case holdNone:
+		return nil, nil, false
+	case holdStale:
+		return nil, []string{c.sleepHoldKey(), c.prevHoldKey()}, false
+	}
+
+	if prev, err := time.Parse(KeepUntilLayout, labels[c.prevHoldKey()]); err == nil && prev.After(c.now()) {
+		return map[string]string{c.keepUntilKey(): prev.UTC().Format(KeepUntilLayout)}, []string{c.sleepHoldKey(), c.prevHoldKey()}, true
+	}
+
+	return nil, []string{c.keepUntilKey(), c.sleepHoldKey(), c.prevHoldKey()}, true
+}
 
 // writeLabels sets and removes labels on one release Secret.
 func (c *Cluster) writeLabels(ctx context.Context, namespace, secret string, set map[string]string, remove ...string) error {
@@ -274,7 +294,7 @@ func (c *Cluster) writeHolds(
 
 			if skip {
 				if state == holdStale {
-					if err := c.writeLabels(ctx, namespace, s.name, nil, c.sleepHoldKey()); err != nil {
+					if err := c.writeLabels(ctx, namespace, s.name, nil, c.sleepHoldKey(), c.prevHoldKey()); err != nil {
 						errs = append(errs, fmt.Errorf("label %s/%s: %w", namespace, ref, err))
 
 						continue
@@ -291,7 +311,18 @@ func (c *Cluster) writeHolds(
 			}
 		}
 
-		if err := c.writeLabels(ctx, namespace, s.name, map[string]string{c.keepUntilKey(): stamp, c.sleepHoldKey(): stamp}); err != nil {
+		set := map[string]string{c.keepUntilKey(): stamp, c.sleepHoldKey(): stamp}
+
+		var remove []string
+
+		switch {
+		case raw == "":
+			remove = []string{c.prevHoldKey()}
+		case c.holdOf(s.labels) != holdOurs:
+			set[c.prevHoldKey()] = raw // the foreign hold we extend: given back when ours ends
+		}
+
+		if err := c.writeLabels(ctx, namespace, s.name, set, remove...); err != nil {
 			errs = append(errs, fmt.Errorf("label %s/%s: %w", namespace, ref, err))
 
 			continue
@@ -325,20 +356,14 @@ func (c *Cluster) releaseHold(ctx context.Context, namespace, lane string, repor
 	for _, s := range secrets {
 		ref := "secret/" + s.name
 
-		var remove []string
-
-		switch c.holdOf(s.labels) {
-		case holdOurs:
-			remove = []string{c.keepUntilKey(), c.sleepHoldKey()}
-		case holdStale:
-			remove = []string{c.sleepHoldKey()}
-		default:
+		set, remove, _ := c.endHoldLabels(s.labels)
+		if len(set) == 0 && len(remove) == 0 {
 			report.unchanged(ref)
 
 			continue
 		}
 
-		if err := c.writeLabels(ctx, namespace, s.name, nil, remove...); err != nil {
+		if err := c.writeLabels(ctx, namespace, s.name, set, remove...); err != nil {
 			errs = append(errs, fmt.Errorf("label %s/%s: %w", namespace, ref, err))
 
 			continue
