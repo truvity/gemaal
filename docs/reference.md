@@ -14,7 +14,7 @@ and those disagree, the source is right.
 | `uninstall` | uninstall the ring pair — `<release>` first, then `<release>-infra` |
 | `decommission` | uninstall the resolved tenant's ring pair **now**: the explicit end-of-life call |
 | `sleep` | hold the resolved employee lane against the TTL sweep (`keep-until` on its newest release Secrets, `--hold`, 7 days by default and at most 7 days), scale its workloads to 0 (replicas recorded in `<labelDomain>/replicas-before-sleep`) and hibernate its CNPG Clusters (`cnpg.io/hibernation=on`); nothing is deleted; idempotent; needs lane mode |
-| `wake` | remove the hibernation annotation and wait for the CNPG Clusters to be Ready, restore the recorded replicas, replace the sleep hold with a short one (`--hold`, 14h by default, `0` clears; at most 7 days); idempotent; needs lane mode |
+| `wake` | remove the hibernation annotation and poll the CNPG Clusters until Ready, restore the recorded replicas, replace the sleep hold with a grace (`--hold`, 14h by default, `0` clears; at most 7 days); idempotent; needs lane mode |
 | `plan` | ConnectRPC: what the service would do (`--namespace`, `--release` narrow it) |
 | `checkout` | ConnectRPC: claim a tenant for a period (`--namespace`, `--release`, `--for`) |
 | `extend` | ConnectRPC: push the keep-until out (`--namespace`, `--release`, `--for`) |
@@ -65,7 +65,7 @@ default; with the switch on:
   label, at most 39 characters (so a one-letter component's
   `<release>-infra-pg` CNPG Cluster still fits CloudNativePG's
   50-character Cluster name cap), and an employee slug may not end in
-  `-db` or `-infra`. The engine's sweeps attribute only `emp-` + 5
+  `-db` or `-infra`, nor contain an `emp` or `ci` segment. The engine's sweeps attribute only `emp-` + 5
   lowercase letters and `ci-<digits>` today; other slugs work but are not
   swept (a platform follow-up).
 - **Explicit values** must agree with the lane: a release that is not one
@@ -84,7 +84,7 @@ default; with the switch on:
   `<App>-<lane>` (`harness.ReleaseName`); companions
   `<App>-<lane>-infra` and `<App>-<lane>-db`
   (`harness.InfraReleaseName`, `harness.DBReleaseName`).
-- **Tier** — `harness.Tier(namespace, lane)`: for a `-test` namespace
+- **Tier** — `Tenant.Tier()`: for a `-test` namespace
   from the lane (`emp-` → employee, `ci-` → ci), for every other
   namespace exactly `TierForNamespace`.
 

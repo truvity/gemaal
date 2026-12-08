@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Sleep and wake.
@@ -490,11 +491,90 @@ func (c *Cluster) resume(ctx context.Context, namespace string, cl cnpgCluster, 
 		report.unchanged(cl.ref())
 	}
 
-	err := c.runner().Run(ctx, c.kubectlArgs("wait", "--for=condition=Ready", cnpgClusterResource+"/"+cl.Name,
-		"-n", namespace, "--timeout="+c.dbReadyTimeout().String())...)
-	if err != nil {
+	if err := c.waitClusterReady(ctx, namespace, cl); err != nil {
 		return fmt.Errorf("wait for %s/%s to be Ready after resuming it: %w", namespace, cl.ref(), err)
 	}
 
 	return nil
+}
+
+// DefaultDBPollInterval is how often wake looks at a resuming Cluster.
+const DefaultDBPollInterval = 3 * time.Second
+
+// waitClusterReady polls the Cluster with `kubectl get` until it is Ready
+// and no longer hibernated, or DBReadyTimeout passes. Polling instead of
+// `kubectl wait` keeps the role at get/list/patch: wait needs watch.
+func (c *Cluster) waitClusterReady(ctx context.Context, namespace string, cl cnpgCluster) error {
+	interval := c.pollInterval
+	if interval <= 0 {
+		interval = DefaultDBPollInterval
+	}
+
+	timeout := c.dbReadyTimeout()
+	deadline := time.Now().Add(timeout)
+
+	for {
+		ready, why := c.clusterReady(ctx, namespace, cl)
+		if ready {
+			return nil
+		}
+
+		if !time.Now().Add(interval).Before(deadline) {
+			return fmt.Errorf("not Ready after %s: %s", timeout, why)
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(interval):
+		}
+	}
+}
+
+// clusterReady reads one Cluster: Ready is True, the hibernation
+// annotation is gone, and CNPG no longer reports it hibernated (a stale
+// Ready from before the hibernation must not pass). A failed read is
+// "not ready" with its reason, retried until the deadline.
+func (c *Cluster) clusterReady(ctx context.Context, namespace string, cl cnpgCluster) (bool, string) {
+	out, err := c.runner().Output(ctx, c.kubectlArgs("get", cnpgClusterResource, cl.Name, "-n", namespace, "-o", "json")...)
+	if err != nil {
+		return false, err.Error()
+	}
+
+	var obj struct {
+		Metadata struct {
+			Annotations map[string]string `json:"annotations"`
+		} `json:"metadata"`
+		Status struct {
+			Conditions []struct {
+				Type   string `json:"type"`
+				Status string `json:"status"`
+			} `json:"conditions"`
+		} `json:"status"`
+	}
+
+	if err := json.Unmarshal([]byte(out), &obj); err != nil {
+		return false, "unreadable Cluster: " + err.Error()
+	}
+
+	if v, ok := obj.Metadata.Annotations[CNPGHibernationAnnotation]; ok {
+		return false, "still annotated " + CNPGHibernationAnnotation + "=" + v
+	}
+
+	ready := false
+
+	for _, cond := range obj.Status.Conditions {
+		switch {
+		case cond.Type == "Ready" && cond.Status == "True":
+			ready = true
+		case cond.Type == CNPGHibernationAnnotation && cond.Status == "True":
+			return false, "CNPG still reports the Cluster hibernated"
+		}
+	}
+
+	if !ready {
+		return false, "condition Ready is not True"
+	}
+
+	return true, ""
 }

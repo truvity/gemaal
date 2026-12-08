@@ -88,6 +88,17 @@ func ValidateLane(lane string) error {
 		return fmt.Errorf("lane %q: must start with %q or %q", lane, LanePrefixEmployee, LanePrefixCI)
 	}
 
+	// A segment "emp" or "ci" inside the slug would let a lane be read as a
+	// suffix of another ("wallet-emp-ci-5" is a release of lane ci-5 too).
+	if slug, ok := strings.CutPrefix(lane, LanePrefixEmployee); ok {
+		for _, seg := range strings.Split(slug, "-") {
+			if seg == "emp" || seg == "ci" {
+				return fmt.Errorf("lane %q: an employee slug may not contain an %q or %q segment (a release of it would read as a release of another lane)",
+					lane, "emp", "ci")
+			}
+		}
+	}
+
 	// "<c>-<lane>-infra-pg" with a one-character component.
 	if limit := MaxCNPGClusterName - len("c-"+clusterNameSuffix); len(lane) > limit {
 		return fmt.Errorf("lane %q is %d characters: no room left for a component name inside CloudNativePG's %d-character Cluster name bound (max %d)",
@@ -189,24 +200,17 @@ func TierForLane(lane string) string {
 	}
 }
 
-// Tier derives the client-side tier of a tenant: for an installation's
-// "-test" namespace — which names no one — from the lane; for every
-// other namespace exactly TierForNamespace, so existing emp-* and ci-*
-// namespaces keep their results. A "-test" namespace with no usable
-// lane is unknown.
-func Tier(namespace, lane string) string {
-	if strings.HasSuffix(namespace, TestNamespaceSuffix) {
-		return TierForLane(lane)
-	}
-
-	return TierForNamespace(namespace)
-}
-
 // Tier is the tenant's tier: the lane decides only when lane mode is on
 // (Tenant.Lane is set only then), so a repo that never opted in keeps
 // the namespace-name rule even if a -test namespace is named and a
 // GEMAAL_LANE is exported.
-func (t Tenant) Tier() string { return Tier(t.Namespace, t.Lane) }
+func (t Tenant) Tier() string {
+	if strings.HasSuffix(t.Namespace, TestNamespaceSuffix) {
+		return TierForLane(t.Lane)
+	}
+
+	return TierForNamespace(t.Namespace)
+}
 
 // ValidateTestNamespace asserts an installation's shared test namespace:
 // a namespace label that ends in "-test". The suffix is a safety rail,
@@ -307,6 +311,26 @@ func (o Options) guardNamespace(namespace, source string, lanes bool) error {
 // guardRelease refuses, in lane mode, an explicit release that is not one
 // of the lane's release forms: sleep, wake and the sweeps find a lane's
 // releases by name.
+// guardAppRelease refuses, in lane mode with an application named, an
+// explicit release that belongs to another component: "wallet-emp-jdoe" is
+// a release of the lane, but not of app "dms" in it.
+func (o Options) guardAppRelease(release, source, lane string, lanes bool) error {
+	if !lanes || lane == "" || o.App == "" || o.overridesAllowed() {
+		return nil
+	}
+
+	own, err := ReleaseName(o.App, lane)
+	if err != nil {
+		return err
+	}
+
+	if release == own || release == InfraRelease(own) || release == DBRelease(own) {
+		return nil
+	}
+
+	return fmt.Errorf("lane mode: release %q (%s) is not a release of app %q in lane %q (want %s[-infra|-db])", release, source, o.App, lane, own)
+}
+
 func (o Options) guardRelease(release, source, lane string, lanes bool) error {
 	if !lanes || lane == "" || ReleaseInLane(release, lane) {
 		return nil

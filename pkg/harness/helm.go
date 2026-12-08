@@ -150,6 +150,10 @@ type Cluster struct {
 	// Cluster to be Ready; DefaultDBReadyTimeout when zero.
 	DBReadyTimeout time.Duration
 
+	// pollInterval is how often wake polls a resuming Cluster;
+	// DefaultDBPollInterval when zero (tests shorten it).
+	pollInterval time.Duration
+
 	// SleepHold is how long SleepLane holds a lane against the TTL sweep
 	// (keep-until); DefaultSleepHold when zero. WakeHold is the hold WakeLane
 	// leaves in its place: DefaultWakeHold when zero, none when negative.

@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -234,7 +235,9 @@ func TestSleepAndWakeHoldFlags(t *testing.T) {
 
 	calls := strings.Join(s.joined(), "\n")
 	assert.Contains(t, calls, "kubectl label secret sh.helm.release.v1.myapp-emp-jdoe.v1 -n acme-shop-customer-test gemaal.io/keep-until=")
-	assert.Contains(t, calls, "gemaal.io/sleep-hold=true")
+	m := regexp.MustCompile(`gemaal.io/keep-until=(\S+) gemaal.io/sleep-hold=(\S+) `).FindStringSubmatch(calls)
+	require.Len(t, m, 3, calls)
+	assert.Equal(t, m[1], m[2], "the marker names the value sleep wrote")
 
 	_, err = runCLI(t, "sleep", "--config", writeLanesYAML(t, ""), "--hold=-1h")
 	require.ErrorContains(t, err, "must not be negative")
