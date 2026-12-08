@@ -22,8 +22,8 @@ gemaalctl whoami                     # identity evidence chain + resolved tenant
 gemaalctl install       [--chart …] [--infra-chart …] [--db-chart …] [--ttl …] [--keep-until …]
 gemaalctl uninstall                  # ring: <release>, then <release>-infra, then <release>-db
 gemaalctl decommission               # explicit end-of-life, NOW
-gemaalctl sleep                      # lane to zero replicas + CNPG hibernation; nothing deleted
-gemaalctl wake                       # the inverse of sleep
+gemaalctl sleep   [--hold …]         # lane: keep-until hold, zero replicas, CNPG hibernation; nothing deleted
+gemaalctl wake    [--hold …]         # the inverse of sleep
 gemaalctl plan          --namespace … --release …
 gemaalctl checkout      --namespace … --release … --for …
 gemaalctl extend        --namespace … --release … --for …
@@ -42,9 +42,10 @@ That is the whole of it. In particular:
 - `install` is a client-side `helm upgrade --install`. The service never
   installs anything; that separation is the point.
 - `sleep` and `wake` take the same tenant flags as `install` (plus
-  `--lane`, `--lanes`, `--test-namespace`), never `--release`: they act on
-  the resolved **lane** in the resolved namespace. Lane mode is opt-in
-  (`lanes: true` in gemaal.yaml, or `--lanes` / `GEMAAL_LANES`); see
+  `--hold`), never `--release`: they act on the resolved employee **lane**
+  in the resolved namespace, and need lane mode. Lane mode is opt-in
+  (`lanes: true` in gemaal.yaml, or `--lanes` / `GEMAAL_LANES`; the flags
+  `--lane`, `--lanes`, `--test-namespace` belong to every tenant command); see
   [docs/design.md](docs/design.md#lanes-one-namespace-per-installation).
 
 Source of truth: [`cmd/gemaalctl/main.go`](cmd/gemaalctl/main.go) and

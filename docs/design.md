@@ -83,27 +83,92 @@ its **lane**:
 
 A lane's releases are named from the lane, so the lane is recoverable
 from any release name and two lanes never collide:
-`<component>-<lane>`, `<component>-<lane>-infra`, `<component>-<lane>-db`
-(the last already matches the database sweep grammar above). The tenant
-the service watches is still a `(namespace, release)` pair; what changes
-is that many tenants share a namespace and a *lane* groups them.
+`<component>-<lane>`, `<component>-<lane>-infra`, `<component>-<lane>-db`.
+The tenant the service watches is still a `(namespace, release)` pair;
+what changes is that many tenants share a namespace and a *lane* groups
+them.
+
+**Name limits.** A lane is `emp-<label>` or `ci-<digits>`, an RFC1123
+label of at most **39** characters, and an employee slug may not end in
+`-db` or `-infra` (the release would be at once a lane's companion and
+another lane's application). The 39 comes from CloudNativePG, not Helm:
+a lane's own CNPG Cluster is `<release>-infra-pg` (or `<release>-pg`) and
+CNPG caps a Cluster name at **50** characters and requires a DNS-1035
+label (its admission webhook, `validateName` in
+`internal/webhook/v1/cluster_webhook.go` on the 1.30 branch: "the maximum
+length of a cluster name is 50 characters"), tighter than Helm's 53 for
+the release itself. `harness.ReleaseName` asserts the release, both
+companions and the derived Cluster name, and the component must start
+with a letter.
+
+**Sweeps.** The engine's database sweep (`pkg/engine/cnpg.go`)
+attributes `<component>-ci-<digits>-db` and
+`<component>-emp-<5 lowercase letters>-db` only. Any other employee slug
+is a valid lane here — it installs, sleeps and wakes — but its orphans are
+not swept today. Widening the engine's grammar is tracked in INF-2365 and
+is not part of the client library.
 
 The switch is `lanes: true` in `gemaal.yaml` (or `GEMAAL_LANES`,
-`--lanes`); the installation's namespace is `testNamespace` (it must end
-in `-test`). The two are separable on purpose: until the `-test`
-namespace exists a repo can set `lanes: true` alone and keep installing
-into today's `emp-<slug>` / `ci-*` namespaces with lane-derived release
-names; a repo that sets neither resolves exactly as before. The client
-tier follows the lane (`harness.Tier`): a `-test` namespace names no one,
-so `emp-` → employee and `ci-` → ci come from the lane, while every other
-namespace keeps the namespace-name rule.
+`--lanes`; `--lanes=false` switches a committed `lanes: true` off for one
+run, and a malformed `GEMAAL_LANES` is warned about and ignored, falling
+back to the committed config); the installation's namespace is
+`testNamespace` (it must end in `-test`). The two are separable on
+purpose: until the `-test` namespace exists a repo can set `lanes: true`
+alone and keep installing into today's `emp-<slug>` / `ci-*` namespaces
+with lane-derived release names; a repo that sets neither resolves
+exactly as before. The client tier follows the lane (`harness.Tier`,
+`Tenant.Tier`): a `-test` namespace names no one, so `emp-` → employee and
+`ci-` → ci come from the lane — but only when lane mode is on — while
+every other namespace keeps the namespace-name rule.
+
+**Explicit values do not silently win.** In lane mode an explicit release
+(`Options.Release`, `GEMAAL_RELEASE`) must be one of the lane's release
+forms, and an explicit namespace (`Options.Namespace`, `GEMAAL_NAMESPACE`)
+must be the configured test namespace; anything else is refused, because
+`Tenant.Export` would carry it on into every child process and the lane's
+sweeps and tier rule would no longer find it. (Without a configured test
+namespace there is nothing to compare an explicit namespace with, so it
+stands.) `GEMAAL_LANES_OVERRIDE=true` (or `Options.AllowOverrides`) keeps
+an off-lane value on purpose, with a warning — for a kind-tier suite on a
+fixed namespace, say. `gemaalctl whoami` prints where each value came
+from: a flag, an env var, the config, or derived. A lane run also never
+allocates a `<release>-2` when its claim is held: that name would be no
+release of the lane, so contention fails naming the holder.
+
+**Execution id.** In lane mode every release of the lane is stamped
+`gemaal.io/execution-id=<lane>` — exactly the lane (`ci-123`,
+`emp-jsmit`), never `r<run>-a<attempt>`. `Cluster.Install` fills it in and
+refuses another value; `Tenant.ExecutionID` is the helper for callers that
+build their own `Labels`. Tooling that scopes by execution (the CNPG
+stall repair of the harness, for one) reads the lane from it.
 
 #### Sleep instead of delete (employee lanes)
 
 An idle employee lane **sleeps**: nothing is deleted, so the database and
 everything in it survive; only what costs compute stops. CI lanes keep
-their delete — a CI run's result is its test report, not its state.
+their delete — a CI run's result is its test report, not its state — and
+refuse to sleep.
 
+> **A slept lane's data survives only because of the keep-until hold
+> below.** The engine (v0.27) does not know sleep: it expires a tenant on
+> the age of its newest release and nothing in it reads the replicas
+> annotation or the CNPG hibernation. Until the engine sleeps idle
+> employee lanes instead of deleting them (INF-2365, owned by the
+> platform), a lane slept past the tier TTL — an employee TTL of 14 hours
+> and an overnight sleep, say — would be deleted by the next sweep tick,
+> database included, were it not held.
+
+- **The hold.** `gemaalctl sleep` first stamps `gemaal.io/keep-until`
+  (the label domain is configurable) on the **newest helm release Secret
+  of every release of the lane**, in the layout the engine parses
+  (`20060102T150405Z`), at `now + --hold` (default **7 days**). That is
+  exactly the object, key and format the engine's ledger reads and its
+  own Checkout/Extend write (`pkg/engine/view.go`: `mergeLedger`,
+  `StampKeepUntil`). The hold never shortens a longer one a person set,
+  and is marked `gemaal.io/sleep-hold=true` when it is sleep's own. If the
+  hold cannot be written, nothing is stopped. A later helm upgrade stamps
+  a new release revision and its ledger afresh, which supersedes the
+  hold.
 - `gemaalctl sleep` selects the lane's Deployments and StatefulSets (by
   `meta.helm.sh/release-name`, else the `app.kubernetes.io/instance`
   label, matched against the lane's three release forms — another
@@ -116,32 +181,61 @@ their delete — a CI run's result is its test report, not its state.
   named `<release>-pg` for a release in the lane, the
   `<component>-<lane>-infra-pg` pattern — is **hibernated** with the
   CNPG 1.30 annotation `cnpg.io/hibernation=on`: the pods go, the PVCs
-  stay.
-- `gemaalctl wake` is the inverse, database first: it removes the
-  hibernation annotation, restores each recorded replica count (scale,
-  then drop the record, so an interrupted wake is simply run again) and
-  leaves a workload that already runs alone — only its stale record is
-  dropped. Both verbs are idempotent.
-- **`helm upgrade` of a sleeping lane restores the replicas.** The
-  harness's install path guarantees it two ways. Helm 4 applies
+  stay. It goes down only after every workload has scaled down, and not
+  at all if one failed to. CNPG is found with a raw GET of its API group
+  (`kubectl get --raw /apis/postgresql.cnpg.io/v1`), which an unrelated
+  broken aggregated API does not fail; a discovery or list failure is
+  reported and the workloads are still handled.
+- `gemaalctl wake` is the inverse, database first: it **removes** the
+  `cnpg.io/hibernation` annotation (not "off") and **waits for the
+  Cluster to be Ready** (`kubectl wait --for=condition=Ready`,
+  `Cluster.DBReadyTimeout`, 5 minutes by default) before it restores each
+  recorded replica count (scale, then drop the record, so an interrupted
+  wake is simply run again). If the database does not come back, no
+  workload is scaled up. A workload that already runs is left alone and
+  only loses its stale record. Wake also replaces sleep's hold with a
+  short one (`--hold`, 24 hours by default, `0` clears it): the engine's
+  clock is the last *helm* activity, which a wake is not, so removing the
+  hold outright would hand a freshly woken lane to the next TTL tick. A
+  hold a person set is left alone. Both verbs are idempotent, act only on
+  employee lanes, and need lane mode.
+- **`helm upgrade` of a sleeping lane restores the replicas**, for every
+  caller: the wake and the force live in `Cluster.Install` /
+  `InstallPair` (set `Install.Lane`, which `InstallPair` takes from
+  `Tenant.Lane`), so `gemaalctl install` and a Suite's `Deploy` hook get
+  them alike, and `Suite.run` wakes a slept lane even when it deploys
+  nothing (`GEMAAL_TEST_SKIP_DEPLOY`). An install into an employee lane
+  wakes it first — a hibernated database would stall the release's own
+  migrations — and, on Helm 4, passes `--force-conflicts`: Helm 4 applies
   server-side, where `spec.replicas` is owned by the `gemaal` manager
-  after a sleep and a plain upgrade would conflict; `Cluster.ForceConflicts`
-  (set by `gemaalctl install` in lane mode whenever the helm on PATH is
-  Helm 4) adds `--force-conflicts` so helm takes the field back. Helm 3's
-  three-way merge re-asserts chart-set fields on its own. Second,
-  `gemaalctl install` wakes an employee lane first, because a hibernated
-  database would stall the release's own migrations and a chart that
-  leaves `replicas` unset would otherwise keep the zero. A chart whose
-  replicas are owned by an HPA is the one case the harness cannot fix
-  for you: the HPA's own floor decides.
+  after a sleep and a plain upgrade would fail on a conflict. The flag is
+  only passed for an employee lane in the installation's `-test`
+  namespace (or the lane's own personal namespace), never for a CI lane
+  or an overridden namespace, because forcing takes fields from every
+  other manager. A `helm version` probe that fails is a warning, not a
+  silent skip. Helm 3 applies client-side with a three-way merge that
+  re-asserts chart-set fields on its own. The kind job
+  (`just test-kind`) proves both, and a release installed by Helm 3 and
+  upgraded by Helm 4.
+- **Autoscalers.** A workload scaled by a KEDA `ScaledObject` (or an HPA)
+  writes the same `replicas` field the scale subresource does: the
+  autoscaler will scale a slept workload back up, and sleeping does not
+  pause it. Pause the autoscaler for a lane that sleeps (KEDA: the
+  `autoscaling.keda.sh/paused-replicas` annotation on the ScaledObject).
+  A chart whose replicas are owned by an HPA is likewise decided by the
+  HPA's own floor.
 
 Who calls `sleep`, and when, is deliberately **not** in the client
 library: the automatic idle sweep belongs to the service's engine, which
 decides idleness from the ledger; this layer only provides the verbs.
-Sleeping needs `get` on deployments, statefulsets and CNPG Clusters,
-`patch` on `deployments/scale` and `statefulsets/scale`, and `patch`
-(annotate) on the objects it records on — grant them to the roles that
-run `gemaalctl sleep` and `wake`.
+
+**RBAC** for the roles that run `gemaalctl sleep` / `wake` (and install
+into a lane, which wakes it): `get` and `list` on `apps` deployments and
+statefulsets; `get` and `patch` on deployments, statefulsets,
+`deployments/scale` and `statefulsets/scale`; `list`, `get` and `patch` on
+`postgresql.cnpg.io` clusters; `get`, `list` and `patch` on the helm
+release secrets of the namespace (the hold); and `system:discovery` for
+the raw group probe. No `create`, `delete`, `update` or `watch`.
 
 ### Tiers
 

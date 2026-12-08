@@ -13,8 +13,8 @@ and those disagree, the source is right.
 | `install` | client-side `helm upgrade --install` of the ring pair, ledger labels stamped (`--chart`, `--infra-chart`, `--ttl`, `--keep-until`) |
 | `uninstall` | uninstall the ring pair — `<release>` first, then `<release>-infra` |
 | `decommission` | uninstall the resolved tenant's ring pair **now**: the explicit end-of-life call |
-| `sleep` | scale the resolved lane's workloads to 0 (replicas recorded in `<labelDomain>/replicas-before-sleep`) and hibernate its CNPG Clusters (`cnpg.io/hibernation=on`); nothing is deleted; idempotent |
-| `wake` | resume the lane's CNPG Clusters, restore the recorded replicas and drop the record; idempotent |
+| `sleep` | hold the resolved employee lane against the TTL sweep (`keep-until` on its newest release Secrets, `--hold`, 7 days by default), scale its workloads to 0 (replicas recorded in `<labelDomain>/replicas-before-sleep`) and hibernate its CNPG Clusters (`cnpg.io/hibernation=on`); nothing is deleted; idempotent; needs lane mode |
+| `wake` | remove the hibernation annotation and wait for the CNPG Clusters to be Ready, restore the recorded replicas, replace the sleep hold with a short one (`--hold`, 24h by default, `0` clears); idempotent; needs lane mode |
 | `plan` | ConnectRPC: what the service would do (`--namespace`, `--release` narrow it) |
 | `checkout` | ConnectRPC: claim a tenant for a period (`--namespace`, `--release`, `--for`) |
 | `extend` | ConnectRPC: push the keep-until out (`--namespace`, `--release`, `--for`) |
@@ -54,15 +54,26 @@ Each rung explicit, first hit wins.
 `Options.App`
 
 **Lane mode** (opt-in: `lanes: true` in gemaal.yaml, `GEMAAL_LANES=true`,
-`--lanes`, `Options.Lanes`; `GEMAAL_LANES=false` switches a committed
-`lanes: true` off for one run). Everything above stays the default; with
-the switch on:
+`--lanes`, `Options.Lanes`; `--lanes=false` or `GEMAAL_LANES=false`
+switches a committed `lanes: true` off for one run, and a malformed
+`GEMAAL_LANES` is warned about and ignored). Everything above stays the
+default; with the switch on:
 
 - **Lane** — `Options.Lane` → `GEMAAL_LANE` → CI (`ci-{GITHUB_RUN_ID}`,
   no attempt: a re-run reuses its lane) → identity chain → slug →
   `emp-{slug}`. Validated: `emp-<slug>` or `ci-<digits>`, an RFC1123
-  label, at most 45 characters (so a component name still fits Helm's
-  53-character release bound with its `-infra` companion).
+  label, at most 39 characters (so a one-letter component's
+  `<release>-infra-pg` CNPG Cluster still fits CloudNativePG's
+  50-character Cluster name cap), and an employee slug may not end in
+  `-db` or `-infra`. The engine's sweeps attribute only `emp-` + 5
+  lowercase letters and `ci-<digits>` today; other slugs work but are not
+  swept (INF-2365).
+- **Explicit values** must agree with the lane: a release that is not one
+  of the lane's forms, or a namespace other than the configured test
+  namespace, is refused (`GEMAAL_LANES_OVERRIDE=true` /
+  `Options.AllowOverrides` keeps one on purpose, with a warning).
+  `gemaalctl whoami` prints each value's source (flag, env, config,
+  derived).
 - **Namespace** — `Options.Namespace` → `GEMAAL_NAMESPACE` → the
   installation's test namespace (`Options.TestNamespace` →
   `GEMAAL_TEST_NAMESPACE` → gemaal.yaml `testNamespace`, which must end
@@ -78,7 +89,9 @@ the switch on:
   namespace exactly `TierForNamespace`.
 
 The resolved lane is exported as `GEMAAL_LANE` next to the other
-variables, and `gemaalctl whoami` prints it.
+variables, and `gemaalctl whoami` prints it. In lane mode every release's
+`gemaal.io/execution-id` is exactly the lane (`ci-123`, `emp-jsmit`),
+never `r<run>-a<attempt>` (`Tenant.ExecutionID`).
 
 **Slug**
 `Options.Resolver` → the `gemaal.yaml` identity map → the interim
