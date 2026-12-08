@@ -7,8 +7,7 @@ notes](https://github.com/truvity/gemaal/releases) and the git history.
 
 **Added:**
 
-- **CNPG probe-stall mitigation in the harness** (opt-in, off by default;
-  [INF-2363](https://linear.app/truvity/issue/INF-2363)). On EKS Auto Mode a
+- **CNPG probe-stall mitigation in the harness** (opt-in, off by default). On EKS Auto Mode a
   pg instance pod on a freshly booted node can be 1/1 Running yet
   unreachable from the CNPG operator (stale network-policy attach, kernel
   runbook `docs/operations/netpol-stale-new-node.md`), which stalls every
