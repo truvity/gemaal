@@ -36,6 +36,14 @@ notes](https://github.com/truvity/gemaal/releases) and the git history.
   get/list on `clusters.postgresql.cnpg.io` and get/list/delete on pods,
   bound by one RoleBinding per listed `ci-*`/`emp-*`/`*-test` namespace to the CI
   runner's identity. Nothing is added to the watch or sweep roles.
+- **Engine: lane tiers and sleep-aware age.** `tiers.<t>.byLane: true` (off
+  by default; refused together with `ttl`) gives each tenant of a shared
+  installation namespace the TTL of its lane's tier; a tenant with no lane
+  is reported as unattributed and never deleted. Age is now
+  `now - max(helm last-updated, last-activity)`: wake and sleep stamp the
+  `gemaal.io/last-activity` annotation. A sleep hold is capped at
+  `hold.max` past that stamp (past helm updated when it has none, in a
+  by-lane namespace only). Mixed gemaalctl versions may shorten a hold.
 
 ## v0.28.0
 
