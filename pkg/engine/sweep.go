@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/truvity/gemaal/pkg/lane"
 )
 
 // artifactGroup is a tenant-attributed set of artifacts, produced from a
@@ -66,6 +68,16 @@ func (e *Engine) planFromView(ctx context.Context, view *View, narrow Narrow) (*
 		}
 
 		e.classifyTenant(view.At, &view.Tenants[i], plan)
+	}
+
+	for _, ns := range view.Namespaces {
+		if e.Config.TierByLane(ns.Tier) {
+			if plan.byLane == nil {
+				plan.byLane = map[string]bool{}
+			}
+
+			plan.byLane[ns.Name] = true
+		}
 	}
 
 	// Artifacts are judged against the FULL live set, never the narrowed
@@ -133,6 +145,21 @@ func (e *Engine) classifyTenant(at time.Time, tenant *TenantState, plan *Plan) {
 				Target: tenant.Tenant.String(),
 				Err:    strings.Join(tenant.LedgerProblems, "; "),
 			})
+		case tenant.Unattributed:
+			// A by-lane namespace is shared: a tenant whose name carries no
+			// lane is nobody's, so no tier's TTL is its own. Never deleted.
+			plan.Keep = append(plan.Keep, Kept{Item: item, Reason: KeepUnattributed})
+		case tenant.LaneTierProblem != "":
+			plan.Keep = append(plan.Keep, Kept{Item: item, Reason: KeepLaneTierUnconfigured})
+
+			if rel.Name == tenant.Releases[0].Name {
+				plan.Problems = append(plan.Problems, TargetProblem{
+					Target: tenant.Tenant.String(),
+					Err:    tenant.LaneTierProblem,
+				})
+			}
+		case tenant.Held(at) && tenant.SleepHeld:
+			plan.Keep = append(plan.Keep, Kept{Item: item, Reason: KeepSleepHold})
 		case tenant.Held(at):
 			plan.Keep = append(plan.Keep, Kept{Item: item, Reason: KeepUntilHolds})
 		case tenant.ClaimLive(at):
@@ -149,6 +176,13 @@ func (e *Engine) classifyTenant(at time.Time, tenant *TenantState, plan *Plan) {
 			})
 		}
 	}
+}
+
+// laneAttributed reports whether a tenant's release names a lane.
+func laneAttributed(release string) bool {
+	_, _, ok := lane.SplitRelease(release)
+
+	return ok
 }
 
 func (e *Engine) sweepSSM(ctx context.Context, at time.Time, live map[Tenant]bool, narrow Narrow, plan *Plan) {
@@ -303,6 +337,10 @@ func (e *Engine) classifyArtifacts(
 			plan.Keep = append(plan.Keep, Kept{Item: item, Reason: KeepOutOfReach})
 		case live[group.tenant]:
 			plan.Keep = append(plan.Keep, Kept{Item: item, Reason: KeepReleaseLive})
+		case plan.byLane[group.tenant.Namespace] && !laneAttributed(group.tenant.Release):
+			// In a shared by-lane namespace an artifact whose tenant name
+			// carries no lane is nobody's to collect.
+			plan.Keep = append(plan.Keep, Kept{Item: item, Reason: KeepUnattributed})
 		case item.Age <= grace:
 			plan.Keep = append(plan.Keep, Kept{Item: item, Reason: KeepWithinGrace})
 		default:

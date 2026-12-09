@@ -124,6 +124,52 @@ tiers:
 	assert.Contains(t, err.Error(), "ttl")
 }
 
+func TestByLaneTierTakesNoTTL(t *testing.T) {
+	cfg, err := config.Parse([]byte(`
+awsRegion: eu-example-1
+tierLabel: example.com/tier
+tiers:
+  employee:
+    ttl: 14h
+  ci:
+    ttl: 2h
+  test:
+    byLane: true
+`))
+	require.NoError(t, err)
+
+	assert.True(t, cfg.TierByLane("test"))
+	assert.False(t, cfg.TierByLane("ci"))
+	assert.False(t, cfg.TierByLane("absent"))
+	assert.Equal(t, []string{"ci", "employee", "test"}, cfg.TierValues(), "a by-lane tier is watched like any other")
+
+	ttl, ok := cfg.TierTTL("test")
+	assert.True(t, ok)
+	assert.Zero(t, ttl, "a by-lane tier has no TTL of its own")
+}
+
+func TestByLaneAndTTLTogetherRefused(t *testing.T) {
+	_, err := config.Parse([]byte(`
+awsRegion: eu-example-1
+tierLabel: example.com/tier
+tiers:
+  test:
+    byLane: true
+    ttl: 14h
+`))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `tier "test"`)
+	assert.Contains(t, err.Error(), "byLane and ttl")
+}
+
+func TestLedgerKeys(t *testing.T) {
+	cfg, err := config.Parse([]byte("awsRegion: eu-example-1\ntierLabel: example.com/tier\nlabelDomain: brand.example"))
+	require.NoError(t, err)
+
+	assert.Equal(t, "brand.example/last-activity", cfg.LastActivityKey())
+	assert.Equal(t, "brand.example/sleep-hold", cfg.SleepHoldKey())
+}
+
 func TestNewDefaults(t *testing.T) {
 	cfg, err := config.Parse([]byte("awsRegion: eu-example-1\ntierLabel: example.com/tier"))
 	require.NoError(t, err)

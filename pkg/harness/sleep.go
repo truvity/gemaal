@@ -29,9 +29,12 @@ import (
 //     meta.helm.sh/release-name annotation, else the
 //     app.kubernetes.io/instance label (releaseOf). Another lane's
 //     objects, and objects of no release, are never touched.
-//   - HOLD: the engine (v0.27) knows nothing of sleep. It expires a tenant
-//     on its release's age and only a keep-until label on the newest
-//     release Secret (or a claim Lease) holds it, so sleep FIRST stamps
+//   - HOLD: the engine knows nothing of the replicas or the hibernation. It
+//     expires a tenant on its age (the newer of helm's last-updated time and
+//     the <labelDomain>/last-activity annotation, which sleep and wake
+//     stamp) and only a keep-until label on the newest release Secret (or a
+//     claim Lease) holds it — a hold marked sleep-hold is capped at the
+//     engine's hold.max past the stamp — so sleep FIRST stamps
 //     <labelDomain>/keep-until = now + SleepHold (7 days by default) on
 //     the newest Secret of every release of the lane — never shortening a
 //     hold a person set, marked with <labelDomain>/sleep-hold=true when it
@@ -190,6 +193,8 @@ func (c *Cluster) sleep(
 ) []error {
 	// The hold goes on BEFORE anything stops: a slept lane the engine may
 	// delete is worse than one left running.
+	held := len(report.Changed)
+
 	err := c.holdLane(ctx, namespace, lane, report)
 	if errors.Is(err, errNoReleaseSecrets) && !hasRunning(workloads) {
 		err = nil // nothing to stop, so nothing to hold it for
@@ -197,6 +202,17 @@ func (c *Cluster) sleep(
 
 	if err != nil {
 		return []error{fmt.Errorf("hold lane %s before sleeping it (nothing was stopped): %w", lane, err)}
+	}
+
+	// A hold this call wrote gets its last-activity stamp, written after
+	// the hold: the engine caps a sleep hold at hold.max from the stamp,
+	// so the stamp must not be older than the hold. A repeated sleep that
+	// changed no hold stamps nothing (it is no activity). A stamp that
+	// cannot be written stops the sleep, like a hold that cannot.
+	if len(report.Changed) > held {
+		if err := c.stampActivity(ctx, namespace, lane); err != nil {
+			return []error{fmt.Errorf("stamp the activity of lane %s before sleeping it (nothing was stopped): %w", lane, err)}
+		}
 	}
 
 	var errs []error
@@ -278,6 +294,16 @@ func (c *Cluster) wake(
 	if wasAsleep {
 		if err := c.releaseHold(ctx, namespace, lane, report); err != nil {
 			errs = append(errs, fmt.Errorf("replace the sleep hold of lane %s: %w", lane, err))
+		}
+
+		// Waking a slept lane is activity that helm does not see: stamp it,
+		// so the engine ages the lane from now and not from the last
+		// upgrade. An install wakes the lane first (PrepareLane), so this
+		// is also the install path's stamp; an install of a lane that is
+		// awake runs helm, which is its own activity. A wake that finds
+		// the lane awake changes nothing, and stamps nothing.
+		if err := c.stampActivity(ctx, namespace, lane); err != nil {
+			errs = append(errs, fmt.Errorf("stamp the activity of lane %s: %w", lane, err))
 		}
 	}
 

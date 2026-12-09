@@ -1,0 +1,5 @@
+config:
+  tiers:
+    test:
+      byLane: true
+      ttl: 14h

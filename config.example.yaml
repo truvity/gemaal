@@ -39,6 +39,16 @@ tiers:
     ttl: 14h
   ci:
     ttl: 24h
+  # A shared installation namespace, labelled `test`, in which every
+  # tenant is a lane: emp-<slug> (a person) or ci-<run id> (a CI run),
+  # read off the release family <app>-<lane>[-infra|-db]. byLane gives
+  # the tier no TTL of its own; each tenant takes the TTL of the tier its
+  # lane names — here 14h for an emp- lane and 24h for a ci- lane — so the
+  # employee and ci tiers above must exist. A tenant with no lane in its
+  # name is reported as unattributed and never deleted. Off unless set;
+  # byLane and ttl together on one tier are refused.
+  # test:
+  #   byLane: true
 
 # The only places sweeps may ever touch. Roots, not patterns.
 allowList:
