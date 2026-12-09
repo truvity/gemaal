@@ -4,10 +4,11 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+
+	lanepkg "github.com/truvity/gemaal/pkg/lane"
 )
 
 // Lanes.
@@ -25,13 +26,16 @@ import (
 // harness keeps resolving today's emp-<slug> / ci-* namespaces and the
 // GEMAAL_RELEASE / r<run>-a<attempt> release names. ResolveLane itself
 // has no switch: naming a lane never changes anything by itself.
+//
+// The grammar and every derived name live in pkg/lane, the one source of
+// truth the engine's sweeps read too; this file adapts it to the harness.
 
 const (
 	// LanePrefixEmployee starts the lane of a person.
-	LanePrefixEmployee = "emp-"
+	LanePrefixEmployee = lanepkg.PrefixEmployee
 
 	// LanePrefixCI starts the lane of a CI run.
-	LanePrefixCI = "ci-"
+	LanePrefixCI = lanepkg.PrefixCI
 
 	// TestNamespaceSuffix ends an installation's shared test namespace.
 	TestNamespaceSuffix = "-test"
@@ -41,71 +45,20 @@ const (
 // admission webhook, validateName in internal/webhook/v1/cluster_webhook.go
 // on the 1.30 branch: "the maximum length of a cluster name is 50
 // characters", plus a DNS-1035 label — so it starts with a letter).
-const MaxCNPGClusterName = 50
+const MaxCNPGClusterName = lanepkg.MaxCluster
 
-// clusterNameSuffix is the longest suffix a lane's CNPG Cluster adds to
-// its release: "<release>-infra-pg" (the infra release's own cluster).
-const clusterNameSuffix = "-infra-pg"
-
-// ciLane is the CI lane grammar: ci-<digits>, the run id only, no
-// attempt, so a re-run of the same run reuses its lane. It is the CI
-// form the engine's database sweep recognises.
-var ciLane = regexp.MustCompile(`^ci-[0-9]+$`)
-
-// ValidateLane asserts a lane name: emp-<slug> or ci-<digits>, an
-// RFC1123 label no longer than a Kubernetes label (63), and short enough
-// that a one-letter component still yields every derived name inside its
-// bound: Helm's 53 characters for the release and its companions, and
-// CloudNativePG's 50 for "<release>-infra-pg".
+// ValidateLane asserts a lane name against the one lane grammar
+// (pkg/lane): emp-<slug>, the slug 2-12 characters of [a-z0-9] starting
+// with a letter and with no hyphen, or ci-<run id>, 1-12 digits; at most
+// 16 characters either way. The error is a *lane.Error naming the
+// reason: bad shape or too long.
 //
-// An employee slug may not end in "-db" or "-infra": "<component>-emp-x-db"
-// would then be at once the database release of lane emp-x and the
-// application release of lane emp-x-db, and sleep, wake and the sweeps
-// select releases by suffix.
-//
-// Sweeps: the engine's database sweep (pkg/engine/cnpg.go) attributes
-// "<component>-ci-<digits>-db" and "<component>-emp-<5 lowercase
-// letters>-db" only. Any other slug is a valid lane here — it installs,
-// sleeps and wakes — but its orphans are not swept today; the engine
-// side is a platform follow-up.
+// The hyphen-free slug is what keeps a lane's releases apart: no slug can
+// end in "-db" or "-infra", or hold an "emp" or "ci" segment, so a
+// release name reads as exactly one lane, and the engine's sweeps and
+// sleep/wake, which select releases by suffix, never confuse two.
 func ValidateLane(lane string) error {
-	if err := validName(lane, "lane", MaxNamespaceLen); err != nil {
-		return err
-	}
-
-	switch {
-	case strings.HasPrefix(lane, LanePrefixCI):
-		if !ciLane.MatchString(lane) {
-			return fmt.Errorf("lane %q: a CI lane is ci-<digits> (the run id, no attempt)", lane)
-		}
-	case strings.HasPrefix(lane, LanePrefixEmployee):
-		// emp-<slug>: validName already refused an empty slug ("emp-"
-		// ends in a dash).
-		if strings.HasSuffix(lane, "-db") || strings.HasSuffix(lane, "-infra") {
-			return fmt.Errorf("lane %q: an employee slug may not end in -db or -infra (it would collide with a ring companion's name)", lane)
-		}
-	default:
-		return fmt.Errorf("lane %q: must start with %q or %q", lane, LanePrefixEmployee, LanePrefixCI)
-	}
-
-	// A segment "emp" or "ci" inside the slug would let a lane be read as a
-	// suffix of another ("wallet-emp-ci-5" is a release of lane ci-5 too).
-	if slug, ok := strings.CutPrefix(lane, LanePrefixEmployee); ok {
-		for _, seg := range strings.Split(slug, "-") {
-			if seg == "emp" || seg == "ci" {
-				return fmt.Errorf("lane %q: an employee slug may not contain an %q or %q segment (a release of it would read as a release of another lane)",
-					lane, "emp", "ci")
-			}
-		}
-	}
-
-	// "<c>-<lane>-infra-pg" with a one-character component.
-	if limit := MaxCNPGClusterName - len("c-"+clusterNameSuffix); len(lane) > limit {
-		return fmt.Errorf("lane %q is %d characters: no room left for a component name inside CloudNativePG's %d-character Cluster name bound (max %d)",
-			lane, len(lane), MaxCNPGClusterName, limit)
-	}
-
-	return nil
+	return lanepkg.Validate(lane)
 }
 
 // ReleaseName renders the application release of a component in a lane:
@@ -126,24 +79,36 @@ func ReleaseName(component, lane string) (string, error) {
 		return "", fmt.Errorf("component %q must start with a letter", component)
 	}
 
-	release := component + "-" + lane
-
-	// The longest companion bounds the whole ring.
-	for _, r := range []string{release, InfraRelease(release), DBRelease(release)} {
-		if err := validName(r, "release", MaxReleaseLen); err != nil {
-			return "", err
-		}
+	// Every derived name is checked against its limit: the release and its
+	// -infra and -db companions (Helm's 53), the lane's CNPG Cluster
+	// (<lane>-pg, CloudNativePG's 50) and the names that hang off it, the
+	// grants Job first (63).
+	n, err := lanepkg.Spec{App: component, Lane: lane}.Names()
+	if err != nil {
+		return "", err
 	}
 
-	// The lane's own CloudNativePG Clusters: "<release>-infra-pg" and
-	// "<release>-pg" (CNPG caps a Cluster name at 50, tighter than Helm's
-	// 53 for the release).
-	if name := release + clusterNameSuffix; len(name) > MaxCNPGClusterName {
-		return "", fmt.Errorf("derived CNPG Cluster name %q is %d characters, over CloudNativePG's %d-character bound: shorten the component",
-			name, len(name), MaxCNPGClusterName)
+	return n.Release, nil
+}
+
+// laneReleaseName is ReleaseName plus the product's own derived names
+// (gemaal.yaml names): each is checked against its limit before helm
+// runs, and an overflow names the derived name and its length.
+func (o Options) laneReleaseName(app, lane string) (string, error) {
+	r, err := ReleaseName(app, lane)
+	if err != nil {
+		return "", err
 	}
 
-	return release, nil
+	if o.Config == nil || len(o.Config.Names) == 0 {
+		return r, nil
+	}
+
+	if _, err := (lanepkg.Spec{App: app, Lane: lane, Patterns: o.Config.Names}).Names(); err != nil {
+		return "", err
+	}
+
+	return r, nil
 }
 
 // InfraReleaseName renders "<component>-<lane>-infra", the ring2
@@ -190,14 +155,7 @@ func ReleaseInLane(release, lane string) bool {
 // anything else → unknown. The lane form of TierForNamespace, for the
 // shared test namespace whose own name says nothing about who is in it.
 func TierForLane(lane string) string {
-	switch {
-	case strings.HasPrefix(lane, LanePrefixEmployee):
-		return TierEmployee
-	case strings.HasPrefix(lane, LanePrefixCI):
-		return TierCI
-	default:
-		return TierUnknown
-	}
+	return lanepkg.TierForLane(lane)
 }
 
 // Tier is the tenant's tier: the lane decides only when lane mode is on

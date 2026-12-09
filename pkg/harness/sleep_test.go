@@ -598,6 +598,18 @@ func TestSleepFindsTheInfraPgByNameWhenNotHelmOwned(t *testing.T) {
 	assert.Empty(t, f.objs["cluster/wallet-emp-jane-infra-pg"].annotations)
 }
 
+func TestSleepFindsTheLanePgByName(t *testing.T) {
+	// pkg/lane names every product's Cluster "<lane>-pg".
+	f := newFakeKube()
+	f.put("Cluster", "emp-jdoe-pg", "", 0)
+	f.put("Cluster", "emp-jane-pg", "", 0)
+
+	_, err := newSleepCluster(f).SleepLane(context.Background(), "ns-test", testLane)
+	require.NoError(t, err)
+	assert.Equal(t, "on", f.objs["cluster/emp-jdoe-pg"].annotations["cnpg.io/hibernation"])
+	assert.Empty(t, f.objs["cluster/emp-jane-pg"].annotations)
+}
+
 func TestSleepWritesAreAllUnderTheGemaalFieldManager(t *testing.T) {
 	f := laneKube()
 	c := newSleepCluster(f)

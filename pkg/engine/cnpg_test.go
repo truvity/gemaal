@@ -95,6 +95,10 @@ func cnpgFixture() (*fakeKube, *fakeHelm, *fakeCNPG) {
 		role(ns, "primary-pg-role-shop-ci-42-app", "shop-ci-42-db", "delete", old),
 		// An employee lane, hyphenated component: swept.
 		db(ns, "test-pg-url-short-emp-abcde", "url-short-emp-abcde-db", "delete", old),
+		// Any slug of the lane grammar (2-12 of [a-z0-9]) is swept, not
+		// only five letters: pkg/lane is the one source of truth.
+		db(ns, "test-pg-shop-emp-ab12", "shop-emp-ab12-db", "delete", old),
+		db(ns, "test-pg-shop-emp-abcdefghijkl", "shop-emp-abcdefghijkl-db", "delete", old),
 		// A live tenant's object: kept, release-live.
 		db(ns, "test-pg-live-ci-7", "live-ci-7-db", "delete", old),
 		// Orphan within grace: kept.
@@ -106,8 +110,10 @@ func cnpgFixture() (*fakeKube, *fakeHelm, *fakeCNPG) {
 		db(ns, "primary-pg-orders-primary", "", "retain", 900*time.Hour),
 		// Near misses of the grammar: never.
 		db(ns, "x1", "shop-ci-abc-db", "delete", old),
-		db(ns, "x2", "shop-emp-abcd-db", "delete", old),
-		db(ns, "x3", "shop-emp-abcdef-db", "delete", old),
+		db(ns, "x2", "shop-emp-a-db", "delete", old),             // slug of 1
+		db(ns, "x3", "shop-emp-abcdefghijklm-db", "delete", old), // slug of 13
+		db(ns, "x6", "shop-emp-j-doe-db", "delete", old),         // hyphen in the slug
+		db(ns, "x7", "shop-ci-1234567890123-db", "delete", old),  // 13-digit run id
 		db(ns, "x4", "shop-ci-42", "delete", old),
 		db(ns, "x5", "ci-42-db", "delete", old),
 	}}}
@@ -143,6 +149,8 @@ func TestCNPGSweepTakesOnlyEphemeralOrphansPastGrace(t *testing.T) {
 		"cnpg://ci-example/databaseroles.postgresql.cnpg.io/primary-pg-role-shop-ci-42-app",
 		"cnpg://ci-example/databaseroles.postgresql.cnpg.io/primary-pg-role-shop-ci-42-owner",
 		"cnpg://ci-example/databases.postgresql.cnpg.io/primary-pg-shop-ci-42",
+		"cnpg://ci-example/databases.postgresql.cnpg.io/test-pg-shop-emp-ab12",
+		"cnpg://ci-example/databases.postgresql.cnpg.io/test-pg-shop-emp-abcdefghijkl",
 		"cnpg://ci-example/databases.postgresql.cnpg.io/test-pg-url-short-emp-abcde",
 	}, deleted)
 
@@ -157,7 +165,7 @@ func TestCNPGSweepTakesOnlyEphemeralOrphansPastGrace(t *testing.T) {
 
 	for _, never := range []string{
 		"primary-pg-keycloak-primary", "preview-pg-wallet-alpha", "primary-pg-orders-primary",
-		"x1", "x2", "x3", "x4", "x5",
+		"x1", "x2", "x3", "x4", "x5", "x6", "x7",
 	} {
 		assert.Equal(t, engine.KeepNotEphemeral, kept[pre+never], never)
 	}

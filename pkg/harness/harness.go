@@ -478,7 +478,7 @@ func resolveRelease(o Options, lane string, lanes bool) (release, source string,
 			return "", "", errors.New("no release: lane mode names the release <app>-<lane>, so set Options.App (or Options.Release / " + EnvRelease + ")")
 		}
 
-		r, err := ReleaseName(o.App, lane)
+		r, err := o.laneReleaseName(o.App, lane)
 
 		return r, SourceDerived + ": <app>-<lane>", err
 	}

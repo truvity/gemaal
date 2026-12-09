@@ -3,19 +3,21 @@ package harness
 import (
 	"os"
 	"strings"
+
+	lanepkg "github.com/truvity/gemaal/pkg/lane"
 )
 
 // Client-side tier names, as derived from the namespace-name convention
 // by TierForNamespace.
 const (
 	// TierEmployee is a standing personal install's tier (emp-{slug}).
-	TierEmployee = "employee"
+	TierEmployee = lanepkg.TierEmployee
 
 	// TierCI is a CI install's tier (ci-{org}-{repo}).
-	TierCI = "ci"
+	TierCI = lanepkg.TierCI
 
 	// TierUnknown is any namespace outside the convention.
-	TierUnknown = "unknown"
+	TierUnknown = lanepkg.TierUnknown
 )
 
 // TierForNamespace derives the tier from the namespace-name convention:

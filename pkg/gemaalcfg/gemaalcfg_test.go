@@ -59,6 +59,21 @@ func TestParseLanes(t *testing.T) {
 	assert.False(t, cfg.Lanes)
 }
 
+func TestParseNames(t *testing.T) {
+	cfg, err := Parse([]byte("names:\n  - pattern: \"{release}-stat\"\n    max: 63\n  - pattern: \"{cluster}-extra\"\n"))
+	require.NoError(t, err)
+	require.Len(t, cfg.Names, 2)
+	assert.Equal(t, "{release}-stat", cfg.Names[0].Pattern)
+	assert.Equal(t, 63, cfg.Names[0].Max)
+	assert.Equal(t, 0, cfg.Names[1].Max, "the default (63) applies when max is omitted")
+
+	_, err = Parse([]byte("names:\n  - pattern: \"{nope}-x\"\n"))
+	require.ErrorContains(t, err, "unknown placeholder {nope}")
+
+	_, err = Parse([]byte("names:\n  - pattern: \"{release}-x\"\n    max: -3\n"))
+	require.ErrorContains(t, err, "negative")
+}
+
 func TestParseEmpty(t *testing.T) {
 	for _, doc := range []string{"", "{}"} {
 		cfg, err := Parse([]byte(doc))
