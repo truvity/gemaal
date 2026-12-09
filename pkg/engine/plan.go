@@ -80,6 +80,11 @@ const (
 	// its finalizer is the operator's to finish, not the sweep's.
 	KeepDeleting KeepReason = "deleting"
 
+	// LegacyHoldNote is TenantState.SleepHoldNote of a sleep hold with no
+	// last-activity stamp in a by-lane namespace: it is capped from helm's
+	// last-updated time instead.
+	LegacyHoldNote = "legacy hold, capped from helm updated"
+
 	// infraSuffix is the ring2 release suffix. Components on this model
 	// install as a RING of Helm releases: "<rel>-db" (the platform
 	// database release: a database and its roles in a cluster the
@@ -162,6 +167,10 @@ type (
 		// own sleep or wake hold (the sleep-hold label names it). Such a
 		// hold is capped at hold.max past ActivityStamp.
 		SleepHeld bool `json:"sleep_held,omitempty" yaml:"sleepHeld,omitempty"`
+
+		// SleepHoldNote says how the sleep hold was capped when it is not
+		// by a last-activity stamp: LegacyHoldNote.
+		SleepHoldNote string `json:"sleep_hold_note,omitempty" yaml:"sleepHoldNote,omitempty"`
 
 		// Lane is the lane (emp-<slug> or ci-<run id>) the tenant's
 		// release family names, set in by-lane tiers only.

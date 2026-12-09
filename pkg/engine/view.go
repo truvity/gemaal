@@ -395,8 +395,15 @@ func (e *Engine) mergeLedger(state *TenantState, secrets map[string]ReleaseSecre
 // A hold of that kind expires the slept lane at its keep-until — never by
 // age while it holds — and is capped: it counts for at most hold.max past
 // the lane's last-activity stamp, which sleep writes just after the hold.
-// Without a stamp (a hold written by a client that does not stamp) there
-// is no anchor to cap against, and the keep-until stands as written.
+//
+// A hold with no stamp (written by a client that does not stamp) is capped
+// only in a by-lane namespace, from helm's last-updated time, so the cap is
+// max(helm updated, last-activity) + hold.max there and the plan says
+// "legacy hold, capped from helm updated". In every other tier such a hold
+// has no anchor to cap against and stands as written: those namespaces
+// already carry sleep holds today, and capping them from helm updated
+// would expire a hold written after a long-idle upgrade earlier than it
+// does now.
 func (e *Engine) readSleepHold(state *TenantState, secrets map[string]ReleaseSecret, keepKey, raw string) {
 	markKey := e.Config.SleepHoldKey()
 
@@ -412,8 +419,17 @@ func (e *Engine) readSleepHold(state *TenantState, secrets map[string]ReleaseSec
 
 		state.SleepHeld = true
 
-		if !state.ActivityStamp.IsZero() {
-			if limit := state.ActivityStamp.Add(e.Config.Hold.Max.Std()); state.Ledger.KeepUntil.After(limit) {
+		anchor := state.ActivityStamp
+
+		if anchor.IsZero() && e.Config.TierByLane(state.Tier) {
+			// state.LastActivity is helm's newest last-updated time here:
+			// mergeActivity only raises it with a stamp, and there is none.
+			anchor = state.LastActivity
+			state.SleepHoldNote = LegacyHoldNote
+		}
+
+		if !anchor.IsZero() {
+			if limit := anchor.Add(e.Config.Hold.Max.Std()); state.Ledger.KeepUntil.After(limit) {
 				state.Ledger.KeepUntil = limit
 			}
 		}
