@@ -324,7 +324,14 @@ func TestStallScopeTierGuard(t *testing.T) {
 		{"-test ci lane, infra companion", "wallet-pr-app-test", "app-ci-12-infra", TierCI},
 		{"-test ci lane, db companion", "wallet-pr-app-test", "app-ci-12-db", TierCI},
 		{"-test emp lane", "wallet-jdoe-app-test", "app-emp-abcde-db", TierEmployee},
-		{"-test emp lane with a label", "wallet-jdoe-app-test", "app-emp-ab-cd", TierEmployee},
+		{"-test emp lane, longest slug", "wallet-jdoe-app-test", "app-emp-abcdefghijkl", TierEmployee},
+		{"-test emp lane with a hyphenated slug is outside the grammar", "wallet-jdoe-app-test", "app-emp-ab-cd", ""},
+		{"-test emp slug over 12 characters", "wallet-jdoe-app-test", "app-emp-abcdefghijklm", ""},
+		{"-test emp slug starting with a digit", "wallet-jdoe-app-test", "app-emp-1abc", ""},
+		{"-test emp slug of one character", "wallet-jdoe-app-test", "app-emp-a", ""},
+		{"-test ci run id of 12 digits", "wallet-pr-app-test", "app-ci-123456789012", TierCI},
+		{"-test ci run id of 13 digits", "wallet-pr-app-test", "app-ci-1234567890123", ""},
+		{"-test ci lane with an attempt suffix is outside the grammar", "wallet-pr-app-test", "app-ci-12-a1", ""},
 		{"-test, non-lane release", "wallet-pr-app-test", "wallet-primary", ""},
 		{"-test, preview release", "wallet-pr-app-test", "wallet-alpha-db", ""},
 		{"-test, lane in the middle only", "wallet-pr-app-test", "app-ci-12-extra", ""},
@@ -363,6 +370,35 @@ func TestStallScopeOwnsOnlyTheInstallsOwnFamily(t *testing.T) {
 		"":                   false, // no release stamp: never ours
 	} {
 		assert.Equal(t, want, sc.owns(cnpgClusterState{Name: "pg", Release: release}), release)
+	}
+}
+
+func TestStallScopeOwnsByLaneClusterName(t *testing.T) {
+	sc := stallScope{Namespace: "wallet-pr-app-test", Release: "app-emp-abcde-db"}
+
+	tests := []struct {
+		name string
+		st   cnpgClusterState
+		want bool
+	}{
+		{"the lane's own <lane>-pg, release stamped", cnpgClusterState{Name: "emp-abcde-pg", Release: "app-emp-abcde-db"}, true},
+		{"the lane's own <lane>-pg, no release stamp", cnpgClusterState{Name: "emp-abcde-pg"}, true},
+		{"the lane's own <lane>-pg, label of this lane", cnpgClusterState{Name: "emp-abcde-pg", ExecutionID: "emp-abcde"}, true},
+		{"the lane's own <lane>-pg, label of another lane", cnpgClusterState{Name: "emp-abcde-pg", ExecutionID: "emp-other"}, false},
+		{"another lane's <lane>-pg", cnpgClusterState{Name: "emp-other-pg"}, false},
+		{"another lane's <lane>-pg, release stamped of that lane", cnpgClusterState{Name: "emp-other-pg", Release: "app-emp-other-db"}, false},
+		{"<lane>-pg rendered by a release of another family", cnpgClusterState{Name: "emp-abcde-pg", Release: "other-emp-abcde-db"}, false},
+		{"<release>-infra-pg, no release stamp", cnpgClusterState{Name: "app-emp-abcde-infra-pg"}, true},
+		{"<release>-pg of another lane, no release stamp", cnpgClusterState{Name: "app-emp-other-pg"}, false},
+		{"lane prefix of ours, not ours", cnpgClusterState{Name: "emp-abcdef-pg"}, false},
+		{"no stamp, no pg suffix", cnpgClusterState{Name: "emp-abcde"}, false},
+		{"no stamp, unrelated name", cnpgClusterState{Name: "pg"}, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, sc.owns(tt.st))
+		})
 	}
 }
 
