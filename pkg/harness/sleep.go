@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	lanepkg "github.com/truvity/gemaal/pkg/lane"
 )
 
 // Sleep and wake.
@@ -47,8 +49,9 @@ import (
 //   - A workload already at 0 is skipped (it is asleep, or was never
 //     running): the first sleep's record is never overwritten by a 0.
 //   - A CloudNativePG Cluster of the lane (a Cluster whose release is in
-//     the lane, or named <release>-pg for a release in the lane — the
-//     "<component>-<lane>-infra-pg" pattern) is hibernated with the
+//     the lane, named <release>-pg for a release in the lane — the
+//     "<component>-<lane>-infra-pg" pattern — or named <lane>-pg, the
+//     name pkg/lane gives every product's Cluster) is hibernated with the
 //     cnpg.io/hibernation=on annotation (CNPG 1.30: pods are deleted,
 //     PVCs kept) AFTER every workload has scaled down — and not at all if
 //     one failed to.
@@ -435,7 +438,8 @@ func isNotFound(err error) bool {
 
 // laneClusters lists the lane's CloudNativePG Clusters: those whose
 // helm release is in the lane, and those named "<release>-pg" for a
-// release in the lane (the "<component>-<lane>-infra-pg" pattern).
+// release in the lane (the "<component>-<lane>-infra-pg" pattern), and
+// the lane's own Cluster "<lane>-pg" (pkg/lane's name for every product).
 //
 // CloudNativePG is probed with a raw GET of its own API group, which
 // unlike `kubectl api-resources` is not failed by an unrelated broken
@@ -478,7 +482,8 @@ func (c *Cluster) laneClusters(ctx context.Context, namespace, lane string) ([]c
 		m := &list.Items[i].Metadata
 
 		owner := releaseOf(m.Annotations, m.Labels)
-		if !ReleaseInLane(owner, lane) && !ReleaseInLane(strings.TrimSuffix(m.Name, "-pg"), lane) {
+		if !ReleaseInLane(owner, lane) && !ReleaseInLane(strings.TrimSuffix(m.Name, "-pg"), lane) &&
+			m.Name != lane+lanepkg.ClusterSuffix {
 			continue
 		}
 

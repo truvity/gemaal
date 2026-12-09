@@ -6,10 +6,11 @@ package engine
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/truvity/gemaal/pkg/lane"
 )
 
 // The CloudNativePG orphan sweep.
@@ -25,7 +26,8 @@ import (
 //   - only in tier-selected namespaces, like every other sweep;
 //   - only objects whose helm release annotation names an EPHEMERAL
 //     database release — "<component>-ci-<digits>-db" or
-//     "<component>-emp-<5 letters>-db". An object without the
+//     "<component>-emp-<slug>-db" (the lane grammar of pkg/lane: a slug
+//     is 2-12 characters of [a-z0-9], no hyphen). An object without the
 //     annotation, or one a primary or preview lane owns
 //     ("keycloak-primary-db", "wallet-alpha-db"), is never in reach,
 //     whatever its age;
@@ -41,13 +43,22 @@ import (
 // releaseAnnotation names the helm release that installed an object.
 const releaseAnnotation = "meta.helm.sh/release-name"
 
-// ephemeralDBRelease is the only database release name the sweep
-// attributes: a component, then an ephemeral lane, then "-db".
-var ephemeralDBRelease = regexp.MustCompile(`^[a-z]([a-z0-9-]*[a-z0-9])?-(ci-[0-9]+|emp-[a-z]{5})-db$`)
+// ephemeralDBRelease reports whether a helm release name is the only
+// database release name the sweep attributes: a component, then a lane
+// in the one lane grammar (pkg/lane), then "-db".
+func ephemeralDBRelease(release string) bool {
+	_, _, ok := lane.SplitDBRelease(release)
+
+	return ok
+}
 
 // ephemeralTenant is the same grammar for the tenant (the release
 // without its "-db"): what authorization re-checks.
-var ephemeralTenant = regexp.MustCompile(`^[a-z]([a-z0-9-]*[a-z0-9])?-(ci-[0-9]+|emp-[a-z]{5})$`)
+func ephemeralTenant(release string) bool {
+	_, _, ok := lane.SplitRelease(release)
+
+	return ok
+}
 
 // cnpgResource is the kubectl resource of a CloudNativePG kind.
 func cnpgResource(kind Kind) (string, bool) {
@@ -118,7 +129,7 @@ func (e *Engine) sweepCNPG(ctx context.Context, at time.Time, view *View, live m
 }
 
 func (e *Engine) classifyCNPG(at time.Time, grace time.Duration, obj CNPGObject, live map[Tenant]bool, narrow Narrow, plan *Plan) {
-	ephemeral := ephemeralDBRelease.MatchString(obj.Release)
+	ephemeral := ephemeralDBRelease(obj.Release)
 
 	tenant := Tenant{Namespace: obj.Namespace}
 	if ephemeral {
@@ -173,7 +184,7 @@ func (e *Engine) authorizeCNPG(action Action, plan *Plan) error {
 		return fmt.Errorf("%w: namespace %q is not tier-selected", ErrOutOfReach, t.Namespace)
 	}
 
-	if !ephemeralTenant.MatchString(t.Release) {
+	if !ephemeralTenant(t.Release) {
 		return fmt.Errorf("%w: tenant %s is not an ephemeral lane", ErrOutOfReach, t)
 	}
 

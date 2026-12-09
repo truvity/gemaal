@@ -88,26 +88,32 @@ The tenant the service watches is still a `(namespace, release)` pair;
 what changes is that many tenants share a namespace and a *lane* groups
 them.
 
-**Name limits.** A lane is `emp-<label>` or `ci-<digits>`, an RFC1123
-label of at most **39** characters, and an employee slug may not end in
-`-db` or `-infra` (the release would be at once a lane's companion and
-another lane's application) nor contain an `emp` or `ci` segment
-(`wallet-emp-ci-5` would also read as a release of lane `ci-5`). The 39 comes from CloudNativePG, not Helm:
-a lane's own CNPG Cluster is `<release>-infra-pg` (or `<release>-pg`) and
-CNPG caps a Cluster name at **50** characters and requires a DNS-1035
-label (its admission webhook, `validateName` in
-`internal/webhook/v1/cluster_webhook.go` on the 1.30 branch: "the maximum
-length of a cluster name is 50 characters"), tighter than Helm's 53 for
-the release itself. `harness.ReleaseName` asserts the release, both
-companions and the derived Cluster name, and the component must start
-with a letter.
+**Name limits.** `pkg/lane` is the one source of the grammar and of every
+derived name; the harness, the engine's sweeps and the name budget all read
+it. A lane is `emp-<slug>` (the slug 2-12 characters of `[a-z0-9]`,
+starting with a letter, **no hyphen**) or `ci-<run id>` (1-12 digits, no
+attempt), and at most **16** characters. The hyphen-free slug means a lane
+is always the last two hyphen-separated segments of a release, no slug can
+end in `-db` or `-infra`, and none can hold an `emp` or `ci` segment
+(`wallet-emp-ci-5` would also read as a release of lane `ci-5`).
 
-**Sweeps.** The engine's database sweep (`pkg/engine/cnpg.go`)
-attributes `<component>-ci-<digits>-db` and
-`<component>-emp-<5 lowercase letters>-db` only. Any other employee slug
-is a valid lane here — it installs, sleeps and wakes — but its orphans are
-not swept today. Widening the engine's grammar is a platform follow-up and
-is not part of the client library.
+Every name derived from a lane is checked before helm runs, each against
+its own limit; an overflow names the derived name and its length:
+
+| name | form | limit |
+|---|---|---|
+| release, infra, db | `<app>-<lane>`, `-infra`, `-db` | 53 (Helm) |
+| Cluster | `<lane>-pg`, the same for every product | 50 (CloudNativePG) |
+| grants Job | `<cluster>-<component>-<lane>-grants` | 63 (a Pod label value) |
+| Issuer, CA Secret | `<cluster>-client`, `<cluster>-ca` | 63 |
+| product names | `names: [{pattern, max}]` in gemaal.yaml | `max`, 63 by default |
+
+The component (the db slot's token, the app by default) must start with a
+letter. The grants Job is the tightest bound: it is `2 x lane + component +
+12`, so the Wallet (`wallet`, a 16-character lane) gets 50.
+
+**Sweeps.** The engine's database sweep (`pkg/engine/cnpg.go`) attributes
+`<component>-<lane>-db` for every lane `pkg/lane` accepts.
 
 The switch is `lanes: true` in `gemaal.yaml` (or `GEMAAL_LANES`,
 `--lanes`; `--lanes=false` switches a committed `lanes: true` off for one

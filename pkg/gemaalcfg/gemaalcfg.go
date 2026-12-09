@@ -22,6 +22,8 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/truvity/gemaal/pkg/lane"
 )
 
 // DefaultPath is where Load looks when no path is given.
@@ -61,6 +63,13 @@ type Config struct {
 	// the personalNamespace path). Must end in "-test". Overridable by
 	// GEMAAL_TEST_NAMESPACE.
 	TestNamespace string `yaml:"testNamespace"`
+
+	// Names are the product's own derived names, bounded like the
+	// built-in ones (release, Cluster, grants Job, ...): each entry is a
+	// pattern over {app}, {component}, {lane}, {release}, {infraRelease},
+	// {dbRelease} and {cluster}, and a limit (63 when omitted). gemaal
+	// refuses a lane whose name overflows one, naming it.
+	Names []lane.Pattern `yaml:"names"`
 
 	// Clusters maps KUBECONTEXT NAMES (kubeconfig stays the cluster
 	// registry — no name indirection) to per-cluster deploy inputs.
@@ -176,6 +185,10 @@ func (c *Config) validate() error {
 		if err := validTestNamespace(c.TestNamespace); err != nil {
 			return err
 		}
+	}
+
+	if err := lane.ValidatePatterns(c.Names); err != nil {
+		return err
 	}
 
 	if len(c.Identity.Emails) > 0 && c.Identity.File != "" {

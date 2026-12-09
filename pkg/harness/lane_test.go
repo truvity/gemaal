@@ -11,30 +11,36 @@ import (
 
 	"github.com/truvity/gemaal/pkg/gemaalcfg"
 	"github.com/truvity/gemaal/pkg/identity"
+	lanepkg "github.com/truvity/gemaal/pkg/lane"
 )
 
 func TestValidateLane(t *testing.T) {
+	// The grammar itself is tested in pkg/lane; this is the harness's
+	// adapter, including the messages a caller sees.
 	tests := []struct {
 		lane    string
 		wantErr string
 	}{
 		{"emp-jdoe", ""},
-		{"emp-a", ""},
+		{"emp-ab", ""},
+		{"emp-abcdefghijkl", ""}, // the longest: 16
 		{"ci-1234567890", ""},
 		{"ci-1", ""},
+		{"emp-dbx", ""},
+		{"emp-db", ""}, // no hyphen in a slug: no collision with a -db companion
 		{"", "empty lane"},
 		{"jdoe", `must start with "emp-" or "ci-"`},
-		{"ci-12-a2", "ci-<digits>"}, // no attempt suffix, ever
-		{"ci-pr12", "ci-<digits>"},  // the sweep grammar is digits
-		{"emp-", "RFC1123"},         // prefix alone
-		{"emp-JDoe", "RFC1123"},     // uppercase
-		{"emp-jdoe-", "RFC1123"},    // trailing dash
-		{"emp-" + strings.Repeat("a", 60), "over the 63-character bound"},
-		{"emp-" + strings.Repeat("a", 36), "no room left for a component"}, // 40: fits a release, not a CNPG Cluster name
-		{"emp-abcde-db", "may not end in -db or -infra"},
-		{"emp-abcde-infra", "may not end in -db or -infra"},
-		{"emp-db", "may not end in -db or -infra"},
-		{"emp-dbx", ""},
+		{"emp-a", "bad shape"},        // slug of 1
+		{"ci-12-a2", "bad shape"},     // no attempt suffix, ever
+		{"ci-pr12", "bad shape"},      // the sweep grammar is digits
+		{"emp-", "bad shape"},         // prefix alone
+		{"emp-JDoe", "bad shape"},     // uppercase
+		{"emp-jdoe-", "bad shape"},    // trailing dash
+		{"emp-abcde-db", "bad shape"}, // a slug has no hyphen, so no companion suffix
+		{"emp-abcde-infra", "bad shape"},
+		{"emp-" + strings.Repeat("a", 60), "too long"},
+		{"emp-" + strings.Repeat("a", 36), "too long"},
+		{"emp-abcdefghijklm", "too long"}, // 17
 	}
 
 	for _, tt := range tests {
@@ -53,15 +59,21 @@ func TestValidateLane(t *testing.T) {
 }
 
 func TestValidateLaneLongestLaneStillFitsARing(t *testing.T) {
-	// 39 characters is the longest lane: a one-letter component's
-	// "<c>-<lane>-infra-pg" CNPG Cluster is then exactly CloudNativePG's 50.
-	lane := "emp-" + strings.Repeat("a", 35)
-	require.Len(t, lane, 39)
+	// 16 characters is the longest lane: its Cluster <lane>-pg is 19, and
+	// the grants Job <lane>-pg-<component>-<lane>-grants is 2*16 + c + 12.
+	lane := "emp-" + strings.Repeat("a", 12)
+	require.Len(t, lane, 16)
 	require.NoError(t, ValidateLane(lane))
 
+	// The Wallet: component "wallet" gives a 50-character grants Job.
+	r, err := ReleaseName("wallet", lane)
+	require.NoError(t, err)
+	assert.Equal(t, "wallet-"+lane, r)
+
+	// A one-letter component leaves the most room: still fits.
 	infra, err := InfraReleaseName("c", lane)
 	require.NoError(t, err)
-	assert.Len(t, infra+"-pg", MaxCNPGClusterName)
+	assert.Equal(t, "c-"+lane+"-infra", infra)
 }
 
 func TestReleaseNames(t *testing.T) {
@@ -77,8 +89,11 @@ func TestReleaseNames(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "wallet-ci-9876543210-db", db)
 
-	// The db form is the engine's sweep grammar (pkg/engine/cnpg.go).
-	assert.Regexp(t, `^[a-z]([a-z0-9-]*[a-z0-9])?-(ci-[0-9]+|emp-[a-z]{5})-db$`, db)
+	// The db form is the engine's sweep grammar (pkg/engine/cnpg.go), read
+	// from the same package.
+	_, l, ok := lanepkg.SplitDBRelease(db)
+	require.True(t, ok)
+	assert.Equal(t, "ci-9876543210", l.Name)
 	assert.Equal(t, DBRelease(app), mustDB(t, "wallet", "emp-jdoe"))
 	assert.Equal(t, InfraRelease(app), infra)
 }
@@ -105,19 +120,49 @@ func TestReleaseNameRejects(t *testing.T) {
 	_, err = ReleaseName("1wallet", "emp-jdoe")
 	require.ErrorContains(t, err, "must start with a letter")
 
-	// The lane's CNPG Clusters must fit CloudNativePG's 50 characters
-	// ("<release>-infra-pg", the longest), which is tighter than Helm's
-	// 53 for the release: "<component>-emp-jdoe-infra-pg" = c + 18.
-	longest := strings.Repeat("a", MaxCNPGClusterName-len("-emp-jdoe-infra-pg"))
+	// Every derived name is checked: the grants Job
+	// "<lane>-pg-<component>-<lane>-grants" is 2*8 + c + 12 for emp-jdoe,
+	// so c may be 63-28 = 35 before it overflows (the Helm infra release
+	// "<c>-emp-jdoe-infra" = c + 15 would allow 38).
+	longest := strings.Repeat("a", 35)
 	_, err = ReleaseName(longest, "emp-jdoe")
 	require.NoError(t, err)
 
 	_, err = ReleaseName(longest+"a", "emp-jdoe")
-	require.ErrorContains(t, err, "CloudNativePG's 50-character bound")
+	require.ErrorContains(t, err, "grants Job")
+	require.ErrorContains(t, err, "emp-jdoe-pg-"+longest+"a-emp-jdoe-grants")
+	require.ErrorContains(t, err, "64 characters")
 
 	// ... and Helm's own bound still applies for a ring member.
 	_, err = ReleaseName(strings.Repeat("a", 60), "emp-jdoe")
 	require.Error(t, err)
+}
+
+func TestReleaseNameWalletGrantsJobAtTheLongestLane(t *testing.T) {
+	const lane = "emp-abcdefghijkl"
+
+	_, err := ReleaseName("wallet", lane)
+	require.NoError(t, err)
+
+	n, err := lanepkg.Spec{App: "wallet", Lane: lane}.Names()
+	require.NoError(t, err)
+	assert.Len(t, n.GrantsJob, 50)
+}
+
+func TestGemaalYAMLNamesAreChecked(t *testing.T) {
+	clearTenantEnv(t)
+
+	o := laneOpts()
+	o.Config = &gemaalcfg.Config{Names: []lanepkg.Pattern{{Pattern: "{release}-statistics", Max: 20}}}
+
+	_, err := Resolve(context.Background(), o)
+	require.ErrorContains(t, err, "pattern {release}-statistics")
+	require.ErrorContains(t, err, "over the 20-character limit")
+
+	o.Config = &gemaalcfg.Config{Names: []lanepkg.Pattern{{Pattern: "{release}-stat"}}}
+
+	_, err = Resolve(context.Background(), o)
+	require.NoError(t, err)
 }
 
 func TestReleaseInLane(t *testing.T) {
@@ -225,12 +270,12 @@ func TestResolveLaneLadder(t *testing.T) {
 		{
 			name:    "a non-numeric CI run id is refused",
 			env:     map[string]string{EnvCIRunID: "abc"},
-			wantErr: "ci-<digits>",
+			wantErr: "bad shape",
 		},
 		{
 			name:    "an over-long slug is refused",
 			opts:    Options{Chain: chain, Resolver: identity.MapResolver{"j.doe@example.com": strings.Repeat("a", 50)}},
-			wantErr: "no room left",
+			wantErr: "too long",
 		},
 	}
 
@@ -535,7 +580,7 @@ func TestResolveLaneMode(t *testing.T) {
 		o.App = strings.Repeat("a", 45)
 
 		_, err := Resolve(context.Background(), o)
-		require.ErrorContains(t, err, "53-character bound")
+		require.ErrorContains(t, err, "53-character limit")
 	})
 
 	t.Run("the identity chain is walked once", func(t *testing.T) {
@@ -657,11 +702,13 @@ func TestExecutionIDIsTheLaneInLaneMode(t *testing.T) {
 }
 
 func TestValidateLaneRejectsEmpAndCiSegments(t *testing.T) {
-	for _, lane := range []string{"emp-ci-5", "emp-jdoe-ci", "emp-emp-x", "emp-a-emp-b"} {
+	// A hyphen-free slug cannot hold an "emp" or "ci" segment, so a release
+	// name reads as exactly one lane.
+	for _, lane := range []string{"emp-ci-5", "emp-jdoe-ci", "emp-emp-x", "emp-a-emp-b", "emp-jean-ciro"} {
 		require.Error(t, ValidateLane(lane), lane)
 	}
 
-	for _, lane := range []string{"emp-jdoe", "emp-ci5", "emp-jean-ciro", "ci-5"} {
+	for _, lane := range []string{"emp-jdoe", "emp-ci5", "emp-jeanciro", "ci-5"} {
 		require.NoError(t, ValidateLane(lane), lane)
 	}
 }

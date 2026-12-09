@@ -61,13 +61,14 @@ default; with the switch on:
 
 - **Lane** — `Options.Lane` → `GEMAAL_LANE` → CI (`ci-{GITHUB_RUN_ID}`,
   no attempt: a re-run reuses its lane) → identity chain → slug →
-  `emp-{slug}`. Validated: `emp-<slug>` or `ci-<digits>`, an RFC1123
-  label, at most 39 characters (so a one-letter component's
-  `<release>-infra-pg` CNPG Cluster still fits CloudNativePG's
-  50-character Cluster name cap), and an employee slug may not end in
-  `-db` or `-infra`, nor contain an `emp` or `ci` segment. The engine's sweeps attribute only `emp-` + 5
-  lowercase letters and `ci-<digits>` today; other slugs work but are not
-  swept (a platform follow-up).
+  `emp-{slug}`. Validated by `pkg/lane`, the one source of the grammar
+  (harness and engine both read it): `emp-<slug>`, the slug 2-12
+  characters of `[a-z0-9]` starting with a letter and with no hyphen, or
+  `ci-<run id>`, 1-12 digits; at most 16 characters. The error names the
+  reason: bad shape or too long. A hyphen-free slug cannot end in `-db`
+  or `-infra` or hold an `emp`/`ci` segment, so a release name reads as
+  exactly one lane. The engine's sweeps attribute every lane of this
+  grammar.
 - **Explicit values** must agree with the lane: a release that is not one
   of the lane's forms, or a namespace other than the configured test
   namespace, is refused (`GEMAAL_LANES_OVERRIDE=true` /
