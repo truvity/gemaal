@@ -78,7 +78,7 @@ waits out the abandoned claim. Do not "fix" this with retries.
 
 On EKS Auto Mode a pg instance pod on a freshly booted node can be 1/1
 Running yet unreachable from the CNPG operator (a stale network-policy
-attach; the kernel runbook `docs/operations/netpol-stale-new-node.md`).
+attach on a new node; aws-network-policy-agent#676/#686).
 The operator then sets the Cluster's `.status.phase` to `Instance Status
 Extraction Error: HTTP communication issue` and never leaves it, so
 `helm --wait` runs out its budget. Deleting the pod fixes it.
