@@ -23,8 +23,7 @@ import (
 // On EKS Auto Mode a pg instance pod that lands on a freshly booted node
 // can come up 1/1 Running yet unreachable from the CNPG operator: the
 // node's network-policy agent missed the pod's PolicyEndpoint (the stale
-// attach of docs/operations/netpol-stale-new-node.md in the kernel repo,
-// aws-network-policy-agent#676/#686). The operator logs "Cannot extract
+// attach on a new node, aws-network-policy-agent#676/#686). The operator logs "Cannot extract
 // Pod status ... :8000/pg/status: i/o timeout", the Cluster sits in a
 // phase that never ends, and every `helm --wait` behind it times out.
 // Deleting the pod puts it on a fresh attach and fixes it.
@@ -214,7 +213,7 @@ type CNPGProbeStallError struct {
 func (e *CNPGProbeStallError) Error() string {
 	return fmt.Sprintf("cnpg probe stall: cluster %s/%s is again in phase %q for %s on pod %s (node %s) "+
 		"after the one allowed delete of pod %s (node %s) was already spent; not deleting a second time "+
-		"(Auto Mode network-policy-agent stale attach, see the kernel runbook docs/operations/netpol-stale-new-node.md)",
+		"(Auto Mode network-policy-agent stale attach on a new node, aws-network-policy-agent#676/#686)",
 		e.Namespace, e.Cluster, e.Phase, e.Elapsed.Round(time.Second), e.Pod, orUnknown(e.Node),
 		e.RecreatedPod, orUnknown(e.RecreatedNode))
 }

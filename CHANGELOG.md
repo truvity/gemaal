@@ -9,8 +9,8 @@ notes](https://github.com/truvity/gemaal/releases) and the git history.
 
 - **CNPG probe-stall mitigation in the harness** (opt-in, off by default). On EKS Auto Mode a
   pg instance pod on a freshly booted node can be 1/1 Running yet
-  unreachable from the CNPG operator (stale network-policy attach, kernel
-  runbook `docs/operations/netpol-stale-new-node.md`), which stalls every
+  unreachable from the CNPG operator (stale network-policy attach on a new
+  node), which stalls every
   `helm --wait` behind it. With `GEMAAL_CNPG_PROBE_STALL_RECREATE=true` (or
   `Cluster.CNPGProbeStall.Recreate`), `Cluster.Install` watches the
   namespace's CNPG Clusters while helm waits: when `.status.phase` is
