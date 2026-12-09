@@ -371,8 +371,16 @@ The engine's age is `now - max(helm last-updated, last-activity)`:
   `hold.max` (7 days by default, the same bound sleep applies to itself)
   past the last-activity stamp, which sleep writes just after the hold. A
   value a person set (checkout, extend), or a marker a later overwrite left
-  stale, is not capped. A hold with no stamp has nothing to anchor a cap
-  to and stands as written.
+  stale, is not capped. A hold with no stamp (an older client's) in a
+  `byLane` namespace is capped from helm's last-updated time instead, so
+  for every sleep hold there the cap is `max(helm updated, last-activity)
+  + hold.max`; the plan notes it as "legacy hold, capped from helm
+  updated". In any other tier a hold with no stamp has nothing to anchor a
+  cap to and stands as written: those namespaces already carry sleep
+  holds, and capping them from helm updated would expire one earlier than
+  today. Mixed `gemaalctl` versions (an older client sleeping after a
+  newer one's wake) are accepted: the cap then runs from the earlier
+  stamp and may shorten the hold.
 - Keep-until, a live claim Lease and every other hold are unchanged.
 
 ## The ledger: labels, no store

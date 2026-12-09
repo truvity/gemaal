@@ -157,7 +157,7 @@ Release Secret metadata the engine reads (label domain `gemaal.io` by default):
 |---|---|---|
 | `<domain>/ttl` | label | this tenant's TTL; wins over its tier's |
 | `<domain>/keep-until` | label | hold until an absolute time (`20060102T150405Z`) |
-| `<domain>/sleep-hold` | label | equals the keep-until when the hold is a sleep's or wake's own; capped at `hold.max` past the stamp |
+| `<domain>/sleep-hold` | label | equals the keep-until when the hold is a sleep's or wake's own; capped at `hold.max` past the stamp (or, with no stamp and only in a `byLane` namespace, past helm's last-updated time) |
 | `<domain>/last-activity` | annotation | RFC 3339 UTC; age is `now - max(helm last-updated, last-activity)` |
 
 Plan keep reasons added for tenants in a `byLane` namespace: `unattributed`

@@ -412,7 +412,6 @@ func TestSleepHoldIsCappedAtHoldMax(t *testing.T) {
 		[]engine.Release{
 			laneRelease("shop-emp-long", 300*time.Hour),
 			laneRelease("shop-emp-ok", 300*time.Hour),
-			laneRelease("shop-emp-anchor", 300*time.Hour),
 			laneRelease("shop-emp-person", 300*time.Hour),
 			laneRelease("shop-emp-stale", 300*time.Hour),
 		},
@@ -422,9 +421,6 @@ func TestSleepHoldIsCappedAtHoldMax(t *testing.T) {
 			laneSecret("shop-emp-long", sleepHold(now.Add(22*24*time.Hour)), now.Add(-8*24*time.Hour)),
 			// stamped 1 day ago, 7d hold: 6 days left, within the cap
 			laneSecret("shop-emp-ok", sleepHold(now.Add(6*24*time.Hour)), now.Add(-24*time.Hour)),
-			// no stamp (a client that does not stamp): nothing to anchor
-			// the cap to, the hold stands as written
-			laneSecret("shop-emp-anchor", sleepHold(now.Add(22*24*time.Hour)), time.Time{}),
 			// a person's hold, no marker: not ours, never capped
 			laneSecret("shop-emp-person", map[string]string{
 				"gemaal.io/keep-until": engine.FormatKeepUntil(now.Add(22 * 24 * time.Hour)),
@@ -443,9 +439,65 @@ func TestSleepHoldIsCappedAtHoldMax(t *testing.T) {
 
 	kept := keptReasons(p)
 	assert.Equal(t, engine.KeepSleepHold, kept[laneNS+"/shop-emp-ok"])
-	assert.Equal(t, engine.KeepSleepHold, kept[laneNS+"/shop-emp-anchor"])
 	assert.Equal(t, engine.KeepUntilHolds, kept[laneNS+"/shop-emp-person"])
 	assert.Equal(t, engine.KeepUntilHolds, kept[laneNS+"/shop-emp-stale"])
+}
+
+// A hold with no stamp (a client that does not stamp) is capped from helm's
+// last-updated time in a by-lane namespace, and the plan says so.
+func TestSleepHoldWithoutAStampIsCappedFromHelmUpdated(t *testing.T) {
+	e := laneEngine(t, laneConfig(t, ""),
+		[]engine.Release{
+			laneRelease("shop-emp-within", 2*24*time.Hour), // helm 2d ago: cap = 5d ahead
+			laneRelease("shop-emp-over", 10*24*time.Hour),  // helm 10d ago: cap = 3d ago
+		},
+		[]engine.ReleaseSecret{
+			laneSecret("shop-emp-within", sleepHold(now.Add(4*24*time.Hour)), time.Time{}),
+			// written by a sleep three days after the last upgrade: runs
+			// a week ahead, further than the cap allows
+			laneSecret("shop-emp-over", sleepHold(now.Add(7*24*time.Hour)), time.Time{}),
+		})
+
+	p := plan(t, e)
+
+	assert.Equal(t, []string{laneNS + "/shop-emp-over"}, deletedReleases(p))
+	assert.Equal(t, engine.KeepSleepHold, keptReasons(p)[laneNS+"/shop-emp-within"])
+
+	for _, rel := range []string{"shop-emp-within", "shop-emp-over"} {
+		assert.Equal(t, engine.LegacyHoldNote, findTenant(t, p, rel).SleepHoldNote, rel)
+	}
+
+	// With a stamp, the anchor is the newer of the stamp and helm.
+	stamped := laneEngine(t, laneConfig(t, ""),
+		[]engine.Release{laneRelease("shop-emp-new", 10*24*time.Hour)},
+		[]engine.ReleaseSecret{laneSecret("shop-emp-new", sleepHold(now.Add(6*24*time.Hour)), now.Add(-24*time.Hour))})
+
+	sp := plan(t, stamped)
+	assert.Empty(t, deletedReleases(sp))
+	assert.Empty(t, findTenant(t, sp, "shop-emp-new").SleepHoldNote)
+}
+
+// Outside a by-lane namespace an unstamped hold is NOT capped: those
+// namespaces carry sleep holds today, and the fallback would expire one
+// earlier than it does now.
+func TestUnstampedSleepHoldIsNotCappedOutsideByLaneNamespaces(t *testing.T) {
+	kube := &fakeKube{
+		namespaces: []engine.Namespace{{Name: "emp-jdoe", Tier: "employee"}},
+		secrets: map[string][]engine.ReleaseSecret{"emp-jdoe": {
+			// helm 10d ago, hold written 3d ago for 7d: 4d left, but 14d
+			// past helm updated
+			helmSecret("emp-jdoe", "myapp", 1, sleepHold(now.Add(4*24*time.Hour))),
+		}},
+	}
+	helm := &fakeHelm{releases: map[string][]engine.Release{"emp-jdoe": {
+		{Namespace: "emp-jdoe", Name: "myapp", Updated: now.Add(-10 * 24 * time.Hour)},
+	}}, uninstallErr: map[string]error{}}
+
+	p := plan(t, newEngine(laneConfig(t, ""), kube, helm, nil, nil))
+
+	assert.Empty(t, deletedReleases(p), "held until its keep-until, as before")
+	assert.Equal(t, engine.KeepSleepHold, keptReasons(p)["emp-jdoe/myapp"])
+	assert.Empty(t, findTenant(t, p, "myapp").SleepHoldNote)
 }
 
 // The cap is the configured hold.max, 7 days by default.
