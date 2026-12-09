@@ -23,11 +23,12 @@ notes](https://github.com/truvity/gemaal/releases) and the git history.
   A second stall fails the install with a `CNPGProbeStallError` naming the
   node and deletes nothing. It acts only in `ci-*` and `emp-*` namespaces
   (`TierForNamespace`), or in a per-install `*-test` namespace when the
-  release being installed ends in a lane suffix (`-ci-<digits>`,
-  `-emp-<label>`), never elsewhere; and only on that install's own
-  Clusters (rendered by `<release>`, `<release>-infra` or `<release>-db`,
-  and carrying no other lane's `execution-id`), never another lane's in a
-  shared `-test` namespace.
+  release being installed ends in a lane of the one lane grammar
+  (`pkg/lane`: `-ci-<run id>` or `-emp-<slug>`), never elsewhere; and only
+  on that install's own Clusters (rendered by `<release>`,
+  `<release>-infra` or `<release>-db`, or named `<lane>-pg` or
+  `<release>-pg` when no release is stamped, and carrying no other lane's
+  `execution-id`), never another lane's in a shared `-test` namespace.
 - `ExecRunner` now stops a cancelled command with SIGTERM (its process
   group when stdin is not a terminal) and waits 30s before killing it, so a
   cancelled `helm --wait` can release its lock.

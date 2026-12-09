@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	lanepkg "github.com/truvity/gemaal/pkg/lane"
 )
 
 // The CloudNativePG probe-stall mitigation.
@@ -225,10 +227,6 @@ func orUnknown(s string) string {
 	return s
 }
 
-// stallLane is the lane suffix of an ephemeral install's base release
-// ("<component>-<lane>"): ci-<digits> or emp-<label>.
-var stallLane = regexp.MustCompile(`-(ci-[0-9]+|emp-[a-z0-9-]+)$`)
-
 // stallTestNamespaceSuffix marks a per-install namespace, shared by the
 // releases of the lanes installed into it.
 const stallTestNamespaceSuffix = "-test"
@@ -245,21 +243,35 @@ type stallScope struct {
 
 // base is the install's base release: Release without its ring suffix.
 func (sc stallScope) base() string {
-	r := sc.Release
-	r = strings.TrimSuffix(r, "-infra")
-	r = strings.TrimSuffix(r, "-db")
-
-	return r
-}
-
-// lane is the lane suffix of the base release ("ci-123", "emp-abc"), ""
-// when the release carries none.
-func (sc stallScope) lane() string {
-	if m := stallLane.FindStringSubmatch(sc.base()); m != nil {
-		return m[1]
+	if b, ok := strings.CutSuffix(sc.Release, lanepkg.InfraSuffix); ok {
+		return b
 	}
 
-	return ""
+	if b, ok := strings.CutSuffix(sc.Release, lanepkg.DBSuffix); ok {
+		return b
+	}
+
+	return sc.Release
+}
+
+// laneInfo is the lane the base release carries: "<component>-<lane>" in
+// the one lane grammar (pkg/lane), so only emp-<slug> and ci-<run id>.
+// ok is false for any other release, a lane the grammar refuses included.
+func (sc stallScope) laneInfo() (lanepkg.Lane, bool) {
+	_, l, ok := lanepkg.SplitRelease(sc.base())
+
+	return l, ok
+}
+
+// lane is the lane of the base release ("ci-123", "emp-abc"), "" when
+// the release carries none.
+func (sc stallScope) lane() string {
+	l, ok := sc.laneInfo()
+	if !ok {
+		return ""
+	}
+
+	return l.Name
 }
 
 // family is the ring: the base release and its two companions.
@@ -272,8 +284,8 @@ func (sc stallScope) family() []string {
 // tier is the tier the mitigation may act in, "" when it may not: the
 // namespace-name tier (TierForNamespace) for ci-*/emp-* namespaces, or
 // the lane's tier for a "-test" namespace whose release carries a lane
-// suffix. Anything else — primary and preview lanes, kube-system, a
-// -test namespace with a non-lane release — is refused.
+// of the lane grammar. Anything else — primary and preview lanes,
+// kube-system, a -test namespace with a non-lane release — is refused.
 func (sc stallScope) tier() string {
 	switch t := TierForNamespace(sc.Namespace); t {
 	case TierCI, TierEmployee:
@@ -284,15 +296,12 @@ func (sc stallScope) tier() string {
 		return ""
 	}
 
-	m := stallLane.FindStringSubmatch(sc.base())
-	switch {
-	case m == nil:
+	l, ok := sc.laneInfo()
+	if !ok {
 		return ""
-	case strings.HasPrefix(m[1], "ci-"):
-		return TierCI
-	default:
-		return TierEmployee
 	}
+
+	return TierForLane(l.Name)
 }
 
 // allowed is the tier guard.
@@ -302,24 +311,31 @@ func (sc stallScope) allowed() bool { return sc.tier() != "" }
 // of its family rendered it (the helm release annotation, else the
 // app.kubernetes.io/instance label — releaseOf's rule; the family
 // includes <release>-infra, which is where a Cluster such as
-// <release>-infra-pg comes from, not only <release>-db), and, when it
-// carries the gemaal execution-id label and the install has a lane,
-// that label names this lane. A Cluster of another release or lane in
-// the same namespace is nobody's business here.
+// <release>-infra-pg comes from, not only <release>-db); a Cluster that
+// names no release is owned only by its name, as the sleep code matches
+// it: the lane's own <lane>-pg (pkg/lane's name for every product) or
+// <release>-pg of a release of the family. When it carries the gemaal
+// execution-id label and the install has a lane, that label must name
+// this lane. A Cluster of another release or lane in the same namespace
+// is nobody's business here.
 func (sc stallScope) owns(st cnpgClusterState) bool {
-	if st.Release == "" {
+	lane := sc.lane()
+
+	if lane != "" && st.ExecutionID != "" && st.ExecutionID != lane {
 		return false
 	}
 
-	if !slices.Contains(sc.family(), st.Release) {
-		return false
+	if st.Release != "" {
+		return slices.Contains(sc.family(), st.Release)
 	}
 
-	if lane := sc.lane(); lane != "" && st.ExecutionID != "" && st.ExecutionID != lane {
-		return false
+	if lane != "" && st.Name == lane+lanepkg.ClusterSuffix {
+		return true
 	}
 
-	return true
+	release, ok := strings.CutSuffix(st.Name, lanepkg.ClusterSuffix)
+
+	return ok && slices.Contains(sc.family(), release)
 }
 
 // cnpgClusterState is the sliver of a CNPG Cluster's status the
