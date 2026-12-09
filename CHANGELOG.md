@@ -3,7 +3,7 @@
 One heading per release; full detail lives in the [release
 notes](https://github.com/truvity/gemaal/releases) and the git history.
 
-## Unreleased
+## v0.29.0
 
 **Added:**
 
