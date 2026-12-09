@@ -38,6 +38,8 @@ type fakeSecret struct {
 	release string
 	version int
 	labels  map[string]string
+
+	annotations map[string]string
 }
 
 type fakeObj struct {
@@ -58,6 +60,8 @@ func (f *fakeKube) release(release string, version int) *fakeSecret {
 	sec := &fakeSecret{
 		name: fmt.Sprintf("sh.helm.release.v1.%s.v%d", release, version), release: release, version: version,
 		labels: map[string]string{"owner": "helm", "name": release, "version": fmt.Sprint(version)},
+
+		annotations: map[string]string{},
 	}
 	f.secrets[sec.name] = sec
 
@@ -271,6 +275,21 @@ func (f *fakeKube) Run(_ context.Context, argv ...string) error {
 			}
 		}
 	case "annotate":
+		if argv[2] == "secret" {
+			sec, ok := f.secrets[argv[3]]
+			if !ok {
+				return fmt.Errorf("fakeKube: no secret %s", argv[3])
+			}
+
+			for _, a := range argv[4:] {
+				if k, v, found := strings.Cut(a, "="); found && !strings.HasPrefix(a, "-") {
+					sec.annotations[k] = v
+				}
+			}
+
+			break
+		}
+
 		ref := argv[2]
 		if i := strings.Index(ref, "/"); i >= 0 && strings.Contains(ref[:i], ".") {
 			ref = "cluster" + ref[i:] // clusters.postgresql.cnpg.io/x

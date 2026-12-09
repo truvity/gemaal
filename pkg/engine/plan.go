@@ -42,6 +42,19 @@ const (
 	// KeepUntilHolds — a keep-until label in the future holds the tenant,
 	// whatever its TTL says.
 	KeepUntilHolds KeepReason = "keep-until-holds"
+	// KeepSleepHold — the keep-until that holds the tenant is the
+	// harness's own sleep (or wake) hold, marked with the sleep-hold
+	// label. Age does not expire a slept lane: its hold does, capped at
+	// hold.max from its last-activity stamp.
+	KeepSleepHold KeepReason = "sleep-hold"
+	// KeepUnattributed — a tenant (or artifact) in a by-lane tier whose
+	// name carries no lane (pkg/lane): nobody's lane, so nobody's TTL.
+	// Reported, never deleted.
+	KeepUnattributed KeepReason = "unattributed"
+	// KeepLaneTierUnconfigured — a by-lane tenant whose lane names a tier
+	// (employee, ci) the configuration has no TTL for. Reported, never
+	// deleted.
+	KeepLaneTierUnconfigured KeepReason = "lane-tier-unconfigured"
 	// KeepWithinGrace — an orphan that has not yet been idle long enough.
 	KeepWithinGrace KeepReason = "within-grace"
 	// KeepLedgerUnparseable — a ledger label or a release's "updated"
@@ -134,15 +147,42 @@ type (
 		// never deleted.
 		LedgerProblems []string `json:"ledger_problems,omitempty" yaml:"ledgerProblems,omitempty"`
 
-		// LastActivity is the newest last-deployed time across the ring:
-		// an upgrade of any member is activity on the tenant.
+		// LastActivity is the tenant's last activity: the newer of the
+		// newest last-deployed time across the ring (an upgrade of any
+		// member is activity on the tenant) and the lane's last-activity
+		// stamp (ActivityStamp), which a wake leaves without touching helm.
 		LastActivity time.Time `json:"last_activity" yaml:"lastActivity"`
 
+		// ActivityStamp is the newest <labelDomain>/last-activity
+		// annotation across the ring's newest release Secrets; zero when
+		// none is stamped.
+		ActivityStamp time.Time `json:"activity_stamp,omitempty" yaml:"activityStamp,omitempty"`
+
+		// SleepHeld says the keep-until that is in force is the harness's
+		// own sleep or wake hold (the sleep-hold label names it). Such a
+		// hold is capped at hold.max past ActivityStamp.
+		SleepHeld bool `json:"sleep_held,omitempty" yaml:"sleepHeld,omitempty"`
+
+		// Lane is the lane (emp-<slug> or ci-<run id>) the tenant's
+		// release family names, set in by-lane tiers only.
+		Lane string `json:"lane,omitempty" yaml:"lane,omitempty"`
+
+		// Unattributed is true for a tenant of a by-lane tier whose name
+		// carries no lane. It has no TTL and is never expired.
+		Unattributed bool `json:"unattributed,omitempty" yaml:"unattributed,omitempty"`
+
+		// LaneTierProblem is set when the lane's tier has no TTL in the
+		// configuration (or is itself by-lane). The tenant has no TTL and
+		// is never expired.
+		LaneTierProblem string `json:"lane_tier_problem,omitempty" yaml:"laneTierProblem,omitempty"`
+
 		// TTL is the effective time-to-live: the ledger's when present,
-		// the tier default otherwise.
+		// else the tier default — for a by-lane tier, the tier of the
+		// tenant's lane. Zero when there is none (Unattributed,
+		// LaneTierProblem).
 		TTL time.Duration `json:"effective_ttl" yaml:"effectiveTTL"`
 
-		// TTLSource says which: "label" or "tier-default".
+		// TTLSource says which: "label", "tier-default" or "lane-tier".
 		TTLSource string `json:"ttl_source" yaml:"ttlSource"`
 
 		// Claim is the tenant's harness claim Lease, zero when absent
@@ -224,6 +264,10 @@ type (
 		Delete      []Action        `json:"delete"             yaml:"delete"`
 		Keep        []Kept          `json:"keep"               yaml:"keep"`
 		Problems    []TargetProblem `json:"problems,omitempty" yaml:"problems,omitempty"`
+
+		// byLane is the set of by-lane namespaces of this run, so the
+		// artifact sweeps can tell a lane's artifact from a stranger's.
+		byLane map[string]bool
 	}
 )
 
@@ -249,11 +293,19 @@ func (s TenantState) Held(at time.Time) bool {
 	return len(s.LedgerProblems) > 0 || (!s.Ledger.KeepUntil.IsZero() && at.Before(s.Ledger.KeepUntil))
 }
 
+// NoTTL reports whether the tenant has no TTL to expire by: a tenant of
+// a by-lane tier that is no lane's, or whose lane's tier is not
+// configured. It is never expired.
+func (s TenantState) NoTTL() bool {
+	return s.Unattributed || s.LaneTierProblem != ""
+}
+
 // Expired reports whether the uniform TTL rule fires: TTL from last
 // activity has passed and no keep-until holds. Keep-until takes
-// precedence over TTL — that is the human override's whole point.
+// precedence over TTL — that is the human override's whole point. A
+// tenant with no TTL never expires.
 func (s TenantState) Expired(at time.Time) bool {
-	return !s.Held(at) && s.Age(at) > s.TTL
+	return !s.NoTTL() && !s.Held(at) && s.Age(at) > s.TTL
 }
 
 // Empty reports whether the plan would delete nothing.

@@ -157,6 +157,24 @@ func gateOf(action Action) (gateKey, bool) {
 	}
 }
 
+// authorizeByLane refuses the deletion of a tenant of a by-lane tier that
+// is nobody's lane, or whose lane has no TTL in the configuration,
+// whatever the plan says: such a tenant has no TTL to expire by.
+func (e *Engine) authorizeByLane(tenant Tenant, plan *Plan) error {
+	for i := range plan.Tenants {
+		st := &plan.Tenants[i]
+		if st.Tenant != tenant {
+			continue
+		}
+
+		if e.Config.TierByLane(st.Tier) && (!laneAttributed(tenant.Release) || st.NoTTL()) {
+			return fmt.Errorf("%w: tenant %s in by-lane tier %q has no lane TTL", ErrOutOfReach, tenant, st.Tier)
+		}
+	}
+
+	return nil
+}
+
 // authorize re-derives reachability from the configuration and this
 // run's tier-selected namespace set. A plan may be stale by the time it
 // is applied; authorization means the reach — not the plan — decides
@@ -177,7 +195,7 @@ func (e *Engine) authorize(action Action, plan *Plan) error {
 			return fmt.Errorf("%w: release %q does not belong to tenant %s", ErrOutOfReach, action.Item.ID, action.Item.Tenant)
 		}
 
-		return nil
+		return e.authorizeByLane(action.Item.Tenant, plan)
 
 	case KindSSMPrefix:
 		want := ""

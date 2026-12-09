@@ -113,6 +113,17 @@ config:
   tierLabel: ""
   # Tier defaults, keyed by the tier label VALUE. Deployment values
   # override with the real numbers.
+  #
+  # A tier may instead be `byLane: true` (off unless set; no ttl of its
+  # own — the two together are refused): a shared installation namespace
+  # whose tenants are lanes. Each tenant's TTL is the TTL of the tier its
+  # lane names — an emp-<slug> lane the `employee` tier's, a ci-<run id>
+  # lane the `ci` tier's — so both of those tiers must be configured. A
+  # tenant with no lane in its name is reported as unattributed and never
+  # deleted. Example, for a tier labelled `test`:
+  #
+  #   test:
+  #     byLane: true
   tiers:
     employee:
       ttl: 14h

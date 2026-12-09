@@ -113,7 +113,9 @@ letter. The grants Job is the tightest bound: it is `2 x lane + component +
 12`, so the Wallet (`wallet`, a 16-character lane) gets 50.
 
 **Sweeps.** The engine's database sweep (`pkg/engine/cnpg.go`) attributes
-`<component>-<lane>-db` for every lane `pkg/lane` accepts.
+`<component>-<lane>-db` for every lane `pkg/lane` accepts. Its TTL sweep
+expires a lane by the tier its suffix names: see
+[Tiers in a shared namespace](#tiers-in-a-shared-namespace-bylane).
 
 The switch is `lanes: true` in `gemaal.yaml` (or `GEMAAL_LANES`,
 `--lanes`; `--lanes=false` switches a committed `lanes: true` off for one
@@ -159,13 +161,13 @@ their delete — a CI run's result is its test report, not its state — and
 refuse to sleep.
 
 > **A slept lane's data survives only because of the keep-until hold
-> below.** The engine (v0.27) does not know sleep: it expires a tenant on
-> the age of its newest release and nothing in it reads the replicas
-> annotation or the CNPG hibernation. Until the engine sleeps idle
-> employee lanes instead of deleting them (a platform follow-up, owned by the
-> platform), a lane slept past the tier TTL — an employee TTL of 14 hours
-> and an overnight sleep, say — would be deleted by the next sweep tick,
-> database included, were it not held.
+> below.** The engine does not read the replicas annotation or the CNPG
+> hibernation: it expires a tenant on its age and holds it on a keep-until.
+> It does read the hold's marker (see *Sleep-aware age* below). Until the
+> engine sleeps idle employee lanes instead of deleting them (a platform
+> follow-up, owned by the platform), a lane slept past the tier TTL — an
+> employee TTL of 14 hours and an overnight sleep, say — would be deleted
+> by the next sweep tick, database included, were it not held.
 
 - **The hold.** `gemaalctl sleep` first stamps `gemaal.io/keep-until`
   (the label domain is configurable) on the **newest helm release Secret
@@ -299,6 +301,79 @@ tier label does not exist as far as gemaal is concerned.
 Tiers differ **only in configuration** (TTL defaults, grace periods).
 There is no structural difference between an "employee" tier and a "CI"
 tier — see *Uniform TTL* below.
+
+### Tiers in a shared namespace (`byLane`)
+
+A shared installation namespace (`<vendor>-<project>-<customer>-test`, see
+*Lanes* above) holds many people's and many CI runs' tenants at once, so
+the namespace cannot name one TTL. Its tier is configured `byLane: true`
+instead of `ttl:`:
+
+```yaml
+tiers:
+  employee: {ttl: 14h}
+  ci:       {ttl: 2h}
+  test:     {byLane: true}   # the tier label value of the shared namespace
+```
+
+- **A tenant's TTL is its lane's tier's.** The lane comes from the
+  tenant's release family (`<app>-<lane>`, `-infra`, `-db`, read with
+  `pkg/lane`): `emp-<slug>` gets the `employee` tier's TTL, `ci-<run id>`
+  the `ci` tier's. A `gemaal.io/ttl` label on the tenant still wins, as in
+  every tier.
+- **No lane, no TTL.** A tenant whose release carries no lane (a pre-lane
+  name, a hyphen in the slug, a stray release) is **unattributed**: the
+  plan keeps it with reason `unattributed`, it has no TTL, and it is
+  **never deleted** — not by age, not by its own ttl label, and `Apply`
+  refuses a plan that proposes it. Orphaned S3 and SSM prefixes in such a
+  namespace are held the same way unless their tenant name is a lane's.
+- **A lane's tier must be configured.** If the lane names a tier the
+  configuration has no TTL for (or one that is itself `byLane`), the
+  tenant is kept with reason `lane-tier-unconfigured` and a plan problem
+  names it. Nothing is guessed.
+- **`byLane` and `ttl` together on one tier are a configuration error**,
+  and a tier with neither is too. The default is off: without `byLane` a
+  `-test` namespace is, as before, not swept at all (no tier configured
+  for it).
+- The CloudNativePG orphan sweep covers a `byLane` namespace like any
+  other tier-selected one and attributes `<component>-<lane>-db` for every
+  valid lane. The engine does not sweep CloudNativePG Clusters (`<lane>-pg`)
+  themselves; they go with the release that installed them.
+
+Ordering for a deployment: the engine must carry `tiers.<t>.byLane` before
+the first installation namespace of that tier is opted in, or its lanes are
+never swept.
+
+### Sleep-aware age
+
+The engine's age is `now - max(helm last-updated, last-activity)`:
+
+- `gemaalctl wake` of a lane that was asleep (and so the install path,
+  which wakes first) and `gemaalctl sleep` when it writes a hold stamp
+  `<labelDomain>/last-activity` (RFC 3339, UTC) as an **annotation** on
+  the newest release Secret of every release of the lane — the object the
+  keep-until hold already lives on. A wake touches no helm release, so
+  without the stamp a woken lane would age from its last upgrade. A repeated
+  sleep that changes no hold, and a wake of a lane that is awake, stamp
+  nothing: they are not activity. A stamp that cannot be written stops a
+  sleep before anything is stopped, as a hold that cannot be written does.
+- The newest stamp across the ring counts; an unreadable one, or one more
+  than five minutes in the future, **holds** the tenant and is reported (a
+  broken stamp never reads as "old"). The stamp applies in every tier.
+- **A slept lane expires at its keep-until.** While the `keep-until` holds,
+  age does not expire the lane (plan reason `sleep-hold` when the hold is
+  the harness's own); when it runs out the lane is judged by age again,
+  with the stamp, so it goes then and not before.
+- **The cap.** The harness marks its holds with `<labelDomain>/sleep-hold`
+  equal to the keep-until it wrote. The engine reads that marker off the
+  Secret that supplies the keep-until: while the marker still equals the
+  keep-until the hold is the harness's, and it counts for at most
+  `hold.max` (7 days by default, the same bound sleep applies to itself)
+  past the last-activity stamp, which sleep writes just after the hold. A
+  value a person set (checkout, extend), or a marker a later overwrite left
+  stale, is not capped. A hold with no stamp has nothing to anchor a cap
+  to and stands as written.
+- Keep-until, a live claim Lease and every other hold are unchanged.
 
 ## The ledger: labels, no store
 

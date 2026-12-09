@@ -14,7 +14,8 @@ import (
 // The keep-until hold of a slept lane.
 //
 // The engine decides a tenant's age from its helm releases (the newest
-// release Secret's "updated") and expires it past the tier TTL unless a
+// release Secret's "updated", or the later last-activity annotation a wake
+// or a sleep stamps) and expires it past the tier TTL unless a
 // keep-until LABEL on the newest Secret of the tenant's ring members, or a
 // live claim Lease, holds it (pkg/engine/view.go mergeLedger,
 // StampKeepUntil; plan.go Held). Nothing in the engine reads the replicas
@@ -47,6 +48,14 @@ const DefaultWakeHold = 14 * time.Hour
 // their value. Helm 4 carries release Secret labels into the next
 // revision, so an upgrade does not drop either label.
 const LabelSleepHold = "sleep-hold"
+
+// AnnotationLastActivity (under the label domain) is stamped, RFC 3339 in
+// UTC, on every release Secret of a lane that a wake (and so every lane
+// install) or the hold of a sleep touches. The engine's age is the newer
+// of helm's last-updated time and this stamp: a wake does not touch helm,
+// so without it a woken lane would age from the last upgrade, and a slept
+// lane's hold is capped from the stamp sleep leaves.
+const AnnotationLastActivity = "last-activity"
 
 // LabelSleepHoldPrev (under the label domain) saves the foreign keep-until
 // our hold extended, so ending the hold gives it back while it is still in
@@ -205,6 +214,32 @@ func (c *Cluster) endHold(ctx context.Context, namespace, release string) {
 	if err := c.writeLabels(ctx, namespace, s.name, set, remove...); err != nil {
 		fmt.Fprintf(os.Stderr, "harness: WARNING: could not end the sleep hold on %s/%s (%v); the lane stays held until it expires\n", namespace, s.name, err)
 	}
+}
+
+func (c *Cluster) lastActivityKey() string { return c.labelDomain() + "/" + AnnotationLastActivity }
+
+// stampActivity writes the last-activity annotation, now, on the newest
+// release Secret of every release of the lane. A lane with no release
+// Secret has nothing to age and is not an error. Only metadata is read.
+func (c *Cluster) stampActivity(ctx context.Context, namespace, lane string) error {
+	secrets, err := c.laneSecrets(ctx, namespace, lane)
+	if err != nil {
+		return err
+	}
+
+	stamp := c.now().UTC().Format(time.RFC3339)
+
+	var errs []error
+
+	for _, s := range secrets {
+		err := c.runner().Run(ctx, c.kubectlArgs("annotate", "secret", s.name, "-n", namespace,
+			c.lastActivityKey()+"="+stamp, "--overwrite", "--field-manager="+FieldManager)...)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("annotate %s/secret/%s: %w", namespace, s.name, err))
+		}
+	}
+
+	return errors.Join(errs...)
 }
 
 func (c *Cluster) keepUntilKey() string { return c.labelDomain() + "/keep-until" }

@@ -43,6 +43,9 @@ type (
 		Version int
 		// Labels is the Secret's full label map, ledger labels included.
 		Labels map[string]string
+		// Annotations is the Secret's annotation map: the lane's
+		// last-activity stamp rides here.
+		Annotations map[string]string
 	}
 
 	// Object is one S3 object in a test bucket.

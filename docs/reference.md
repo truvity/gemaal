@@ -13,7 +13,7 @@ and those disagree, the source is right.
 | `install` | client-side `helm upgrade --install` of the ring pair, ledger labels stamped (`--chart`, `--infra-chart`, `--ttl`, `--keep-until`) |
 | `uninstall` | uninstall the ring pair — `<release>` first, then `<release>-infra` |
 | `decommission` | uninstall the resolved tenant's ring pair **now**: the explicit end-of-life call |
-| `sleep` | hold the resolved employee lane against the TTL sweep (`keep-until` on its newest release Secrets, `--hold`, 7 days by default and at most 7 days), scale its workloads to 0 (replicas recorded in `<labelDomain>/replicas-before-sleep`) and hibernate its CNPG Clusters (`cnpg.io/hibernation=on`); nothing is deleted; idempotent; needs lane mode |
+| `sleep` | hold the resolved employee lane against the TTL sweep (`keep-until` on its newest release Secrets, `--hold`, 7 days by default and at most 7 days; stamps `<labelDomain>/last-activity` when it writes a hold), scale its workloads to 0 (replicas recorded in `<labelDomain>/replicas-before-sleep`) and hibernate its CNPG Clusters (`cnpg.io/hibernation=on`); nothing is deleted; idempotent; needs lane mode |
 | `wake` | remove the hibernation annotation and poll the CNPG Clusters until Ready, restore the recorded replicas, replace the sleep hold with a grace (`--hold`, 14h by default, `0` clears; at most 7 days); idempotent; needs lane mode |
 | `plan` | ConnectRPC: what the service would do (`--namespace`, `--release` narrow it) |
 | `checkout` | ConnectRPC: claim a tenant for a period (`--namespace`, `--release`, `--for`) |
@@ -140,6 +140,31 @@ talking to" rather than classifying a name:
 - **Leases** (tenant claims) are unchanged: `coordination.k8s.io`
   objects reached the same way as every other kubectl call, no
   dependency on service-CIDR routing.
+
+## Engine tiers, annotations and plan reasons
+
+Tier configuration (`tiers.<value>`, the value of the namespace tier
+label), one of:
+
+| key | meaning |
+|---|---|
+| `ttl: <duration>` | the tier's default time-to-live from last activity |
+| `byLane: true` | a shared installation namespace: each tenant takes the TTL of the tier its lane names (`emp-` → `employee`, `ci-` → `ci`); no TTL of its own; with `ttl` it is refused; default off |
+
+Release Secret metadata the engine reads (label domain `gemaal.io` by default):
+
+| key | kind | meaning |
+|---|---|---|
+| `<domain>/ttl` | label | this tenant's TTL; wins over its tier's |
+| `<domain>/keep-until` | label | hold until an absolute time (`20060102T150405Z`) |
+| `<domain>/sleep-hold` | label | equals the keep-until when the hold is a sleep's or wake's own; capped at `hold.max` past the stamp |
+| `<domain>/last-activity` | annotation | RFC 3339 UTC; age is `now - max(helm last-updated, last-activity)` |
+
+Plan keep reasons added for tenants in a `byLane` namespace: `unattributed`
+(no lane in the name: never deleted), `lane-tier-unconfigured` (the lane's
+tier has no TTL: never deleted, plan problem), and `sleep-hold` (the
+keep-until in force is the harness's own). See
+[design.md](design.md#tiers-in-a-shared-namespace-bylane).
 
 ## `pkg/config` fields
 

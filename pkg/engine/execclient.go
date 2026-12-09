@@ -241,8 +241,9 @@ func (c ExecClient) ReleaseSecrets(ctx context.Context, namespace string) ([]Rel
 	var list struct {
 		Items []struct {
 			Metadata struct {
-				Name   string            `json:"name"`
-				Labels map[string]string `json:"labels"`
+				Name        string            `json:"name"`
+				Labels      map[string]string `json:"labels"`
+				Annotations map[string]string `json:"annotations"`
 			} `json:"metadata"`
 		} `json:"items"`
 	}
@@ -269,6 +270,8 @@ func (c ExecClient) ReleaseSecrets(ctx context.Context, namespace string) ([]Rel
 				Release:   release,
 				Version:   version,
 				Labels:    item.Metadata.Labels,
+
+				Annotations: item.Metadata.Annotations,
 			}
 		}
 	}

@@ -199,7 +199,9 @@ func TestReleaseSecretsKeepsNewestRevision(t *testing.T) {
 	runner := &stubRunner{}
 	runner.on("kubectl get secrets", `{"items":[
 		{"metadata":{"name":"sh.helm.release.v1.myapp.v1","labels":{"owner":"helm","name":"myapp","version":"1","gemaal.io/ttl":"1h"}}},
-		{"metadata":{"name":"sh.helm.release.v1.myapp.v12","labels":{"owner":"helm","name":"myapp","version":"12","gemaal.io/ttl":"48h"}}},
+		{"metadata":{"name":"sh.helm.release.v1.myapp.v12",
+			"labels":{"owner":"helm","name":"myapp","version":"12","gemaal.io/ttl":"48h"},
+			"annotations":{"gemaal.io/last-activity":"2026-08-06T10:00:00Z"}}},
 		{"metadata":{"name":"unrelated","labels":{"owner":"helm"}}}
 	]}`, nil)
 
@@ -210,6 +212,7 @@ func TestReleaseSecretsKeepsNewestRevision(t *testing.T) {
 	require.Len(t, secrets, 1)
 	assert.Equal(t, 12, secrets[0].Version, "v12 beats v1 numerically, not lexically")
 	assert.Equal(t, "48h", secrets[0].Labels["gemaal.io/ttl"])
+	assert.Equal(t, "2026-08-06T10:00:00Z", secrets[0].Annotations["gemaal.io/last-activity"])
 
 	require.Len(t, runner.calls, 1)
 	assert.Contains(t, runner.calls[0], "-l owner=helm")

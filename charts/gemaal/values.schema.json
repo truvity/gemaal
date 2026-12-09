@@ -104,6 +104,36 @@
           "minLength": 1,
           "pattern": "^([a-z0-9]([-a-z0-9.]*[a-z0-9])?/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$",
           "description": "Namespace label key whose value selects the tier. Required: no default."
+        },
+        "tiers": {
+          "type": "object",
+          "description": "Tier configuration keyed by the tier label value. A tier has either a ttl or byLane: true (a shared installation namespace whose tenants take the ttl of their lane's tier: emp- is the employee tier, ci- the ci tier), never both. byLane is off unless set.",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "ttl": {
+                "type": "string",
+                "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
+                "description": "The tier's default time-to-live from last activity (a Go duration)."
+              },
+              "byLane": {
+                "type": "boolean",
+                "default": false,
+                "description": "Tenants of this tier's namespaces are lanes; each takes the ttl of the tier its lane names. No ttl of its own."
+              }
+            },
+            "if": {
+              "required": ["byLane"],
+              "properties": { "byLane": { "const": true } }
+            },
+            "then": {
+              "not": { "required": ["ttl"] }
+            },
+            "else": {
+              "required": ["ttl"]
+            }
+          }
         }
       },
       "description": "The service configuration document, rendered verbatim — see config.example.yaml. Keep it free of a dryRun key: that line is rendered from `confirm`."

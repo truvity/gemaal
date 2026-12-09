@@ -74,8 +74,18 @@ func (d Duration) Std() time.Duration { return time.Duration(d) }
 // Tier holds the per-tier defaults a tenant inherits when its own labels
 // are silent. Tiers differ only in numbers — one mechanism.
 type Tier struct {
-	// TTL is the tier's default time-to-live from last activity.
+	// TTL is the tier's default time-to-live from last activity. A tier
+	// with ByLane has none of its own.
 	TTL Duration `yaml:"ttl"`
+
+	// ByLane makes the namespaces of this tier shared installation
+	// namespaces: each tenant in them belongs to a lane (emp-<slug> or
+	// ci-<run id>, read off its release family with pkg/lane), and its
+	// TTL is the TTL of the tier that lane names (employee or ci), not a
+	// TTL of this tier. A tier with ByLane has no ttl of its own: the
+	// two together are refused. A tenant whose release carries no lane
+	// is reported as unattributed and is never deleted.
+	ByLane bool `yaml:"byLane"`
 }
 
 // AllowList names the only places sweeps may ever touch: roots, not
@@ -264,6 +274,14 @@ func (c *Config) validate() error {
 	}
 
 	for name, tier := range c.Tiers {
+		if tier.ByLane {
+			if tier.TTL != 0 {
+				return fmt.Errorf("tier %q: byLane and ttl are mutually exclusive — a by-lane tier takes each tenant's TTL from its lane's tier", name)
+			}
+
+			continue
+		}
+
 		if tier.TTL <= 0 {
 			return fmt.Errorf("tier %q: ttl must be a positive duration", name)
 		}
@@ -334,12 +352,31 @@ func (c *Config) Labels() (ttl, keepUntil, executionID string) {
 		c.LabelDomain + "/execution-id"
 }
 
-// TierTTL returns the default TTL for a tier and whether the tier is known.
+// TierTTL returns the default TTL for a tier and whether the tier is
+// known. A by-lane tier is known and has a zero TTL: its tenants take
+// their lane's.
 func (c *Config) TierTTL(tier string) (time.Duration, bool) {
 	t, ok := c.Tiers[tier]
 
 	return t.TTL.Std(), ok
 }
+
+// TierByLane reports whether a tier is configured and takes each tenant's
+// TTL from its lane.
+func (c *Config) TierByLane(tier string) bool {
+	t, ok := c.Tiers[tier]
+
+	return ok && t.ByLane
+}
+
+// LastActivityKey is the fully qualified annotation a lane's wake (and
+// install) stamps on the lane's release Secrets: RFC 3339, UTC.
+func (c *Config) LastActivityKey() string { return c.LabelDomain + "/last-activity" }
+
+// SleepHoldKey is the fully qualified label that marks a keep-until as a
+// sleep (or wake) hold of the harness: its value is the keep-until it
+// marks.
+func (c *Config) SleepHoldKey() string { return c.LabelDomain + "/sleep-hold" }
 
 // TierValues returns the configured tier label values, sorted — the
 // namespace selector's right-hand side. A tier absent here is a tier
