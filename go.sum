@@ -87,6 +87,8 @@ github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWD
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
 github.com/truvity/sluis v1.90.0 h1:p3Sy5qJIZaC5UD2ojNOEKB0U8KbyGF1rYx9uDYaaUFw=
 github.com/truvity/sluis v1.90.0/go.mod h1:TLRhu7Ya5qCDjjkAnUoEEdBVpHc2OpTkVXl0msaFySI=
+github.com/truvity/sluis v1.91.0 h1:WnURN+tY7YLut6ZCBELOXLgYURmK5lnMNnORdsac7hE=
+github.com/truvity/sluis v1.91.0/go.mod h1:fX8C+ZJswZp77HFeG7ok2r83o4NnisbNEbG9ZidgEiU=
 github.com/urfave/cli/v3 v3.14.0 h1:a8414NQlHJs0c/iBsulKLzlES0n/lEAskbL2LKpU4/s=
 github.com/urfave/cli/v3 v3.14.0/go.mod h1:vXn6HxPNccJSzQr2QvwVncOKrgYGIHU0HY5h8B2nQj4=
 github.com/zitadel/oidc/v3 v3.51.16 h1:yx6YApCQUNBPTC30czcIMUJFqjXtidf9B9eXHbmlZwE=
