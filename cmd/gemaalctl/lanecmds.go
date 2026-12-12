@@ -65,6 +65,11 @@ func upCommand() *cli.Command {
 				"(decommission does), so use it for a lane nobody else runs against",
 		}),
 		Action: func(ctx context.Context, cmd *cli.Command) error {
+			// Before --fresh removes anything: a flag mistake must not cost the lane.
+			if err := checkInstallFlags(cmd); err != nil {
+				return err
+			}
+
 			opts, _, err := tenantOptions(cmd)
 			if err != nil {
 				return err

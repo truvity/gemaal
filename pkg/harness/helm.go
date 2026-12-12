@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -386,6 +387,19 @@ type Pair struct {
 	// Set passes through to the infra and app releases as helm --set.
 	Set []string
 
+	// InfraValuesFiles and InfraSet reach ONLY the infra release, after the
+	// shared ValuesFiles and Set (helm's later-wins order: shared --values,
+	// the release's own --values, shared --set, the release's own --set).
+	// For charts whose infra schema refuses the app's keys, or where one key
+	// means different things in the two charts.
+	InfraValuesFiles []string
+	InfraSet         []string
+
+	// AppValuesFiles and AppSet reach ONLY the app release, in the same
+	// position after the shared ones.
+	AppValuesFiles []string
+	AppSet         []string
+
 	// Version pins the chart version for the infra and app releases --
 	// REQUIRED when the charts are OCI references (helm's "latest" across
 	// prerelease tags is not a resolution to trust), meaningless for
@@ -421,11 +435,18 @@ func (c *Cluster) InstallPair(ctx context.Context, tenant Tenant, p Pair) error 
 	if p.InfraChart != "" {
 		installs = append(installs, Install{
 			Release: InfraRelease(tenant.Release), Chart: p.InfraChart,
-			ValuesFiles: p.ValuesFiles, Set: p.Set, Version: p.Version, Labels: p.Labels,
+			ValuesFiles: slices.Concat(p.ValuesFiles, p.InfraValuesFiles),
+			Set:         slices.Concat(p.Set, p.InfraSet),
+			Version:     p.Version, Labels: p.Labels,
 		})
 	}
 
-	installs = append(installs, Install{Release: tenant.Release, Chart: p.AppChart, ValuesFiles: p.ValuesFiles, Set: p.Set, Version: p.Version, Labels: p.Labels})
+	installs = append(installs, Install{
+		Release: tenant.Release, Chart: p.AppChart,
+		ValuesFiles: slices.Concat(p.ValuesFiles, p.AppValuesFiles),
+		Set:         slices.Concat(p.Set, p.AppSet),
+		Version:     p.Version, Labels: p.Labels,
+	})
 
 	// Lane mode: wake once for the whole ring, and stamp every member.
 	if err := c.prepareLanePair(ctx, tenant, installs); err != nil {

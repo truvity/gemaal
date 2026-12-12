@@ -429,3 +429,105 @@ func valuesArgs(argv []string) []string {
 
 	return out
 }
+
+// releaseValueArgs returns, for the helm install of one release, its
+// --values and --set arguments in order ("--values f", "--set k=v").
+func releaseValueArgs(t *testing.T, s *cliStubRunner, release string) []string {
+	t.Helper()
+
+	for _, argv := range s.calls {
+		if len(argv) > 3 && argv[0] == "helm" && argv[1] == "upgrade" && argv[3] == release {
+			var out []string
+
+			for i, a := range argv {
+				if (a == "--values" || a == "--set") && i+1 < len(argv) {
+					out = append(out, a+" "+argv[i+1])
+				}
+			}
+
+			return out
+		}
+	}
+
+	t.Fatalf("no helm install of %s in %v", release, s.joined())
+
+	return nil
+}
+
+func TestInstallPerReleaseValuesReachOnlyTheirRelease(t *testing.T) {
+	clearTenantEnv(t)
+
+	s := stubTheRunner(t)
+
+	_, err := runCLI(t, "install", "-n", "emp-jdoe", "-r", "myapp",
+		"--chart", "app.tgz", "--infra-chart", "infra.tgz",
+		"-f", "shared.yaml", "--set", "shared=1",
+		"--infra-values", "infra.yaml", "--infra-set", "infra=1",
+		"--app-values", "app.yaml", "--app-set", "app=1",
+	)
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"--values shared.yaml", "--values infra.yaml", "--set shared=1", "--set infra=1"},
+		releaseValueArgs(t, s, "myapp-infra"), "shared reaches infra, then its own; no app keys")
+	assert.Equal(t, []string{"--values shared.yaml", "--values app.yaml", "--set shared=1", "--set app=1"},
+		releaseValueArgs(t, s, "myapp"), "shared reaches the app, then its own; no infra keys")
+}
+
+func TestInstallClusterValuesComeBeforeSharedAndOwnValues(t *testing.T) {
+	clearTenantEnv(t)
+
+	s := stubTheRunner(t)
+
+	_, err := runCLI(t, "install", "--config", writeGemaalYAML(t), "-c", "devel@oidc", "-n", "emp-jdoe", "-r", "myapp",
+		"--chart", "app.tgz", "--infra-chart", "infra.tgz",
+		"-f", "shared.yaml", "--infra-values", "infra.yaml", "--app-values", "app.yaml")
+	require.NoError(t, err)
+
+	infra, app := releaseValueArgs(t, s, "myapp-infra"), releaseValueArgs(t, s, "myapp")
+
+	require.Len(t, infra, 3)
+	require.Len(t, app, 3)
+	assert.Contains(t, infra[0], "gemaal-values-")
+	assert.Contains(t, app[0], "gemaal-values-")
+	assert.Equal(t, []string{"--values shared.yaml", "--values infra.yaml"}, infra[1:])
+	assert.Equal(t, []string{"--values shared.yaml", "--values app.yaml"}, app[1:])
+}
+
+func TestInstallWithoutInfraChartAppValuesApplyToTheSingleRelease(t *testing.T) {
+	clearTenantEnv(t)
+
+	s := stubTheRunner(t)
+
+	_, err := runCLI(t, "install", "-n", "emp-jdoe", "-r", "myapp", "--chart", "app.tgz",
+		"-f", "shared.yaml", "--set", "shared=1", "--app-values", "app.yaml", "--app-set", "app=1")
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"--values shared.yaml", "--values app.yaml", "--set shared=1", "--set app=1"},
+		releaseValueArgs(t, s, "myapp"))
+}
+
+func TestInstallWithoutPerReleaseFlagsIsUnchanged(t *testing.T) {
+	clearTenantEnv(t)
+
+	s := stubTheRunner(t)
+
+	_, err := runCLI(t, "install", "-n", "emp-jdoe", "-r", "myapp",
+		"--chart", "app.tgz", "--infra-chart", "infra.tgz", "-f", "a.yaml", "-f", "b.yaml", "--set", "k=v")
+	require.NoError(t, err)
+
+	want := []string{"--values a.yaml", "--values b.yaml", "--set k=v"}
+	assert.Equal(t, want, releaseValueArgs(t, s, "myapp-infra"))
+	assert.Equal(t, want, releaseValueArgs(t, s, "myapp"))
+}
+
+func TestInstallInfraValuesWithoutInfraChartIsRefused(t *testing.T) {
+	clearTenantEnv(t)
+
+	for _, flag := range []string{"--infra-values", "--infra-set"} {
+		s := stubTheRunner(t)
+
+		_, err := runCLI(t, "install", "-n", "emp-jdoe", "-r", "myapp", "--chart", "app.tgz", flag, "x")
+		require.ErrorContains(t, err, flag+" needs --infra-chart")
+		assert.Empty(t, s.calls, "refused before helm runs")
+	}
+}
