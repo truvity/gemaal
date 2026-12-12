@@ -32,6 +32,12 @@ notes](https://github.com/truvity/gemaal/releases) and the git history.
   error naming the flag, and `{{` is a literal `{`; a value without a `{` is
   passed through unchanged. Values files are not touched.
 
+**Changed:**
+
+- A `{` in a `--set`, `--db-set`, `--infra-set` or `--app-set` value now
+  starts a placeholder, so a helm list literal is written `--set a={{x,y}`
+  (was `--set a={x,y}`); an unescaped one is refused, naming the flag and key.
+
 ## v0.30.0
 
 **Added:**
