@@ -21,6 +21,16 @@ import (
 type cliStubRunner struct {
 	calls [][]string
 	rules map[string]string
+	errs  map[string]error
+}
+
+// failOn makes commands whose argv starts with prefix fail with err.
+func (s *cliStubRunner) failOn(prefix string, err error) {
+	if s.errs == nil {
+		s.errs = map[string]error{}
+	}
+
+	s.errs[prefix] = err
 }
 
 // on scripts the output for commands whose argv starts with prefix.
@@ -35,6 +45,13 @@ func (s *cliStubRunner) on(prefix, out string) {
 func (s *cliStubRunner) Run(_ context.Context, argv ...string) error {
 	s.calls = append(s.calls, argv)
 
+	joined := strings.Join(argv, " ")
+	for prefix, err := range s.errs {
+		if strings.HasPrefix(joined, prefix) {
+			return err
+		}
+	}
+
 	return nil
 }
 
@@ -42,6 +59,13 @@ func (s *cliStubRunner) Output(_ context.Context, argv ...string) (string, error
 	s.calls = append(s.calls, argv)
 
 	joined := strings.Join(argv, " ")
+
+	for prefix, err := range s.errs {
+		if strings.HasPrefix(joined, prefix) {
+			return "", err
+		}
+	}
+
 	for prefix, out := range s.rules {
 		if strings.HasPrefix(joined, prefix) {
 			return out, nil

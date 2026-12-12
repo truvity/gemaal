@@ -11,6 +11,9 @@ and those disagree, the source is right.
 | `version` | build version |
 | `whoami` | the identity evidence chain and the tenant it resolves to |
 | `install` | client-side `helm upgrade --install` of the ring pair, ledger labels stamped (`--chart`, `--infra-chart`, `--ttl`, `--keep-until`) |
+| `up` | `install` for a lane, install-or-reuse: a slept lane is woken first, a running one upgraded in place; `--fresh` uninstalls the resolved tenant's ring first (`<release>`, `-infra`, `-db`; no claim check, unlike `decommission`) and installs from empty, for a CI lane; takes every `install` flag; needs lane mode |
+| `status` | the lane's state (`awake`, `asleep`, `held`, `absent`; kubectl get only), and from the service's ListTenants (`--server`, `GEMAAL_SERVER`, or `server` in gemaal.yaml) each tenant's age (sleep-aware), TTL and what is left, hold-until and a pending teardown; needs lane mode |
+| `url` | `https://<lane>.<installs domain>`: the domain from `--installs-domain` / `GEMAAL_INSTALLS_DOMAIN` / `installsDomain`, else the roles the installation publishes in ConfigMap `gemaal-lanes` of the test namespace (`--role`, `--all`); no ConfigMap and no domain is an error, never a guessed host; needs lane mode |
 | `uninstall` | uninstall the ring pair — `<release>` first, then `<release>-infra` |
 | `decommission` | uninstall the resolved tenant's ring pair **now**: the explicit end-of-life call |
 | `sleep` | hold the resolved employee lane against the TTL sweep (`keep-until` on its newest release Secrets, `--hold`, 7 days by default and at most 7 days; stamps `<labelDomain>/last-activity` when it writes a hold), scale its workloads to 0 (replicas recorded in `<labelDomain>/replicas-before-sleep`) and hibernate its CNPG Clusters (`cnpg.io/hibernation=on`); nothing is deleted; idempotent; needs lane mode |
@@ -24,10 +27,10 @@ and those disagree, the source is right.
 
 `plan`, `checkout`, `extend` and `pipeline` all need `--server`
 (`GEMAAL_SERVER`) or `--config` (`GEMAAL_PIPELINE_CONFIG`) respectively.
-**There is no `gemaalctl up`.** The tenant is *resolved* — from the
-identity evidence chain — never passed in, so there is no `--project` or
-`--suffix` either; the nearest command to a `... up` invocation from
-another tool's CLI is `install`.
+The tenant is *resolved* — from the identity evidence chain — never passed
+in, so `up` takes no `--project` or `--suffix`. There is no `hold` verb:
+to keep an awake lane longer use `extend`; `sleep --hold` and `wake --hold`
+cover the idle switch.
 
 ## The `GEMAAL_TEST_*` contract
 

@@ -3,6 +3,20 @@
 One heading per release; full detail lives in the [release
 notes](https://github.com/truvity/gemaal/releases) and the git history.
 
+## Unreleased
+
+**Added:**
+
+- **`gemaalctl up`, `status` and `url`** for lanes. `up` is `install` for a lane
+  that may already be there (a slept lane is woken, a running one upgraded);
+  `up --fresh` uninstalls the resolved tenant's ring first and installs from
+  empty, the form for a CI run. `status` prints the lane's state (awake, asleep
+  or held) and, from the service's ListTenants, its age, TTL left and hold-until.
+  `url` prints `https://<lane>.<installs domain>`, the domain from
+  `--installs-domain`, `installsDomain` in gemaal.yaml, or the `gemaal-lanes`
+  ConfigMap the installation publishes in its test namespace. All three need
+  lane mode; `install` is unchanged.
+
 ## v0.29.0
 
 **Added:**

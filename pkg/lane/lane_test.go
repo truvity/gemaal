@@ -165,3 +165,34 @@ func TestSplitDBRelease(t *testing.T) {
 		assert.False(t, ok, r)
 	}
 }
+
+func TestValidateInstallsDomain(t *testing.T) {
+	tests := []struct {
+		domain string
+		ok     bool
+	}{
+		{"shop.example.com", true},
+		{"a-b.c1.example.org", true},
+		{"example.com", true},
+		{"", false},
+		{"localhost", false}, // a lane host needs a parent domain of its own
+		{"*.shop.example.com", false},
+		{"https://shop.example.com", false},
+		{"shop.example.com:8443", false},
+		{"shop.example.com/path", false},
+		{"Shop.Example.com", false},
+		{"shop..example.com", false},
+		{"-shop.example.com", false},
+		{"shop.example.com.", false},
+		{strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + ".example.com", false},
+	}
+
+	for _, tc := range tests {
+		err := lane.ValidateInstallsDomain(tc.domain)
+		if tc.ok {
+			require.NoError(t, err, tc.domain)
+		} else {
+			require.Error(t, err, tc.domain)
+		}
+	}
+}

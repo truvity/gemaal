@@ -35,7 +35,7 @@ Three faces, one tenancy model:
 | Face | What it is |
 |---|---|
 | **`gemaal`** (service) | in-cluster watcher: TTL housekeeping over test tenants, ring-pair-aware teardown, orphaned-artifact sweeps, the six ConnectRPC RPCs (Plan / ListTenants / Checkout / Extend / Sweep / Resolve), and the web console |
-| **`gemaalctl`** (CLI) | `whoami` (the identity evidence chain + the resolved tenant), `install`/`uninstall` (client-side helm with the ledger labels stamped, ring-pair aware), `sleep`/`wake` (an idle lane scales to zero and hibernates its database instead of being deleted), ConnectRPC client for plan / checkout / extend, and the artifact pipeline |
+| **`gemaalctl`** (CLI) | `whoami` (the identity evidence chain + the resolved tenant), `install`/`uninstall` (client-side helm with the ledger labels stamped, ring-pair aware), `up`/`status`/`url` (a lane's front door: install-or-reuse or from empty, its state and TTL, where it is served), `sleep`/`wake` (an idle lane scales to zero and hibernates its database instead of being deleted), ConnectRPC client for plan / checkout / extend, and the artifact pipeline |
 | **Go library** | what test harnesses import: `pkg/harness` (resolve the standing tenant, bracket the suite's build/deploy/setup/teardown phases, install helpers), `pkg/identity` (evidence drivers + slug resolution, incl. the interim kubectl-groups resolver), `pkg/gemaalcfg` (the committed `gemaal.yaml`) |
 
 The service re-derives the world from the cluster every tick
