@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -94,4 +95,58 @@ func TestInstallPairPerReleaseValuesDoNotAliasTheCallersSlices(t *testing.T) {
 
 	assert.Equal(t, []string{"--values shared.yaml", "--values infra.yaml"}, infra)
 	assert.Equal(t, []string{"--values shared.yaml", "--values app.yaml"}, app)
+}
+
+// versionArg returns the value of --version in one helm argv, "" when absent.
+func versionArg(argv []string) string {
+	for i, a := range argv {
+		if a == "--version" && i+1 < len(argv) {
+			return argv[i+1]
+		}
+	}
+
+	return ""
+}
+
+func installPairVersions(t *testing.T, p Pair) (infra, app string, infraHas, appHas bool) {
+	t.Helper()
+
+	s := &stubRunner{}
+	c := &Cluster{Runner: s}
+
+	p.InfraChart, p.AppChart = "oci://charts.example/infra", "oci://charts.example/app"
+
+	require.NoError(t, c.InstallPair(context.Background(), Tenant{Namespace: "emp-jdoe", Release: "shop"}, p))
+	require.Len(t, s.calls, 2)
+
+	return versionArg(s.calls[0]), versionArg(s.calls[1]), slices.Contains(s.calls[0], "--version"), slices.Contains(s.calls[1], "--version")
+}
+
+func TestInstallPairVersionReachesBothReleases(t *testing.T) {
+	infra, app, _, _ := installPairVersions(t, Pair{Version: "1.2.3"})
+
+	assert.Equal(t, "1.2.3", infra, "the infra chart defaults to the shared version")
+	assert.Equal(t, "1.2.3", app)
+}
+
+func TestInstallPairInfraVersionOverridesOnlyTheInfraRelease(t *testing.T) {
+	infra, app, _, _ := installPairVersions(t, Pair{Version: "1.2.3", InfraVersion: "0.9.0"})
+
+	assert.Equal(t, "0.9.0", infra)
+	assert.Equal(t, "1.2.3", app)
+}
+
+func TestInstallPairWithoutVersionsPassesNone(t *testing.T) {
+	_, _, infraHas, appHas := installPairVersions(t, Pair{})
+
+	assert.False(t, infraHas, "no --version when none is set")
+	assert.False(t, appHas)
+}
+
+func TestInstallPairInfraVersionAlone(t *testing.T) {
+	infra, _, infraHas, appHas := installPairVersions(t, Pair{InfraVersion: "0.9.0"})
+
+	assert.Equal(t, "0.9.0", infra)
+	assert.True(t, infraHas)
+	assert.False(t, appHas, "an infra-only version never pins the application chart")
 }

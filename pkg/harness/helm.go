@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -406,6 +407,11 @@ type Pair struct {
 	// local tarballs, whose name carries the version.
 	Version string
 
+	// InfraVersion pins the infra chart's version when it differs from
+	// Version. Empty: the infra release takes Version, since one product
+	// usually versions both charts together.
+	InfraVersion string
+
 	// DBChart is the platform database chart. Empty installs no
 	// database release. It takes its OWN values (DBValuesFiles, DBSet,
 	// DBVersion), never the application's: the database chart's values
@@ -437,7 +443,7 @@ func (c *Cluster) InstallPair(ctx context.Context, tenant Tenant, p Pair) error 
 			Release: InfraRelease(tenant.Release), Chart: p.InfraChart,
 			ValuesFiles: slices.Concat(p.ValuesFiles, p.InfraValuesFiles),
 			Set:         slices.Concat(p.Set, p.InfraSet),
-			Version:     p.Version, Labels: p.Labels,
+			Version:     cmp.Or(p.InfraVersion, p.Version), Labels: p.Labels,
 		})
 	}
 

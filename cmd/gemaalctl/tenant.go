@@ -263,6 +263,14 @@ func installCommand() *cli.Command {
 				Usage: "chart version of --db-chart (required for an OCI reference)",
 			},
 			&cli.StringFlag{
+				Name:  "version",
+				Usage: "chart version of --chart (required for an OCI reference); also the default for --infra-version",
+			},
+			&cli.StringFlag{
+				Name:  "infra-version",
+				Usage: "chart version of --infra-chart (default: --version; needs --infra-chart)",
+			},
+			&cli.StringFlag{
 				Name:  "ttl",
 				Usage: "ledger ttl label, a Go duration like 24h (unset: the namespace tier's default applies)",
 			},
@@ -367,6 +375,8 @@ func installCommand() *cli.Command {
 					InfraSet:         cmd.StringSlice("infra-set"),
 					AppValuesFiles:   cmd.StringSlice("app-values"),
 					AppSet:           cmd.StringSlice("app-set"),
+					Version:          cmd.String("version"),
+					InfraVersion:     cmd.String("infra-version"),
 					DBChart:          db,
 					DBValuesFiles:    cmd.StringSlice("db-values"),
 					DBSet:            cmd.StringSlice("db-set"),
@@ -381,6 +391,7 @@ func installCommand() *cli.Command {
 					Chart:       cmd.String("chart"),
 					ValuesFiles: slices.Concat(values, cmd.StringSlice("app-values")),
 					Set:         slices.Concat(cmd.StringSlice("set"), cmd.StringSlice("app-set")),
+					Version:     cmd.String("version"),
 					Labels:      labels,
 				})
 			}
@@ -406,8 +417,12 @@ func checkInstallFlags(cmd *cli.Command) error {
 
 	for _, name := range []string{"infra-values", "infra-set"} {
 		if len(cmd.StringSlice(name)) > 0 {
-			return fmt.Errorf("--%s needs --infra-chart: there is no %s release to pass it to", name, "<release>-infra")
+			return fmt.Errorf("--%s needs --infra-chart: there is no <release>-infra release to pass it to", name)
 		}
+	}
+
+	if cmd.String("infra-version") != "" {
+		return errors.New("--infra-version needs --infra-chart: there is no <release>-infra release to pin")
 	}
 
 	return nil
