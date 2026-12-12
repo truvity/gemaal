@@ -266,7 +266,7 @@ func installCommand() *cli.Command {
 			},
 			&cli.StringSliceFlag{
 				Name:  "db-set",
-				Usage: "passed to helm --set for the <release>-db release only",
+				Usage: "passed to helm --set for the <release>-db release only; placeholders as for --set",
 			},
 			&cli.StringFlag{
 				Name:  "db-version",
@@ -298,8 +298,9 @@ func installCommand() *cli.Command {
 				Usage:   "passed to helm --values for BOTH the infra and the app release, after the gemaal.yaml cluster values (later wins)",
 			},
 			&cli.StringSliceFlag{
-				Name:  "set",
-				Usage: "passed through to helm --set for BOTH the infra and the app release",
+				Name: "set",
+				Usage: "passed through to helm --set for BOTH the infra and the app release; " +
+					"{lane}, {release} and {namespace} in the value expand to the resolved tenant ({{ is a literal {)",
 			},
 			&cli.StringSliceFlag{
 				Name:  "infra-values",
@@ -307,7 +308,7 @@ func installCommand() *cli.Command {
 			},
 			&cli.StringSliceFlag{
 				Name:  "infra-set",
-				Usage: "passed to helm --set for the <release>-infra release only, after the shared --set (needs --infra-chart)",
+				Usage: "passed to helm --set for the <release>-infra release only, after the shared --set (needs --infra-chart); placeholders as for --set",
 			},
 			&cli.StringSliceFlag{
 				Name:  "app-values",
@@ -315,7 +316,7 @@ func installCommand() *cli.Command {
 			},
 			&cli.StringSliceFlag{
 				Name:  "app-set",
-				Usage: "passed to helm --set for the <release> (application) release only, after the shared --set",
+				Usage: "passed to helm --set for the <release> (application) release only, after the shared --set; placeholders as for --set",
 			},
 			&cli.BoolFlag{
 				Name:  "build",
@@ -338,6 +339,12 @@ func installCommand() *cli.Command {
 			}
 
 			tenant, err := harness.Resolve(ctx, opts)
+			if err != nil {
+				return err
+			}
+
+			// Before the build hook and before helm: a bad placeholder costs nothing.
+			sets, err := expandInstallSets(cmd, tenant)
 			if err != nil {
 				return err
 			}
@@ -380,16 +387,16 @@ func installCommand() *cli.Command {
 					InfraChart:       infra,
 					AppChart:         cmd.String("chart"),
 					ValuesFiles:      values,
-					Set:              cmd.StringSlice("set"),
+					Set:              sets.shared,
 					InfraValuesFiles: cmd.StringSlice("infra-values"),
-					InfraSet:         cmd.StringSlice("infra-set"),
+					InfraSet:         sets.infra,
 					AppValuesFiles:   cmd.StringSlice("app-values"),
-					AppSet:           cmd.StringSlice("app-set"),
+					AppSet:           sets.app,
 					Version:          cmd.String("version"),
 					InfraVersion:     cmd.String("infra-version"),
 					DBChart:          db,
 					DBValuesFiles:    cmd.StringSlice("db-values"),
-					DBSet:            cmd.StringSlice("db-set"),
+					DBSet:            sets.db,
 					DBVersion:        cmd.String("db-version"),
 					Labels:           labels,
 				})
@@ -400,7 +407,7 @@ func installCommand() *cli.Command {
 					Release:     tenant.Release,
 					Chart:       cmd.String("chart"),
 					ValuesFiles: slices.Concat(values, cmd.StringSlice("app-values")),
-					Set:         slices.Concat(cmd.StringSlice("set"), cmd.StringSlice("app-set")),
+					Set:         slices.Concat(sets.shared, sets.app),
 					Version:     cmd.String("version"),
 					Labels:      labels,
 				})
