@@ -316,11 +316,25 @@ tiers:
   test:     {byLane: true}   # the tier label value of the shared namespace
 ```
 
-- **A tenant's TTL is its lane's tier's.** The lane comes from the
-  tenant's release family (`<app>-<lane>`, `-infra`, `-db`, read with
-  `pkg/lane`): `emp-<slug>` gets the `employee` tier's TTL, `ci-<run id>`
-  the `ci` tier's. A `gemaal.io/ttl` label on the tenant still wins, as in
-  every tier.
+- **The tenant is the lane.** In a `byLane` namespace every release whose
+  name reads `<component>-<lane>`, `<component>-<lane>-infra` or
+  `<component>-<lane>-db` (`lane.FromRelease` in `pkg/lane`) belongs to the
+  one tenant of that lane, named by the lane (`emp-<slug>`, `ci-<run id>`).
+  That includes a second database release, so a lane with an application
+  `us-emp-abcde` and an extra database `atoom-emp-abcde-db` is one tenant,
+  not two. Age is the newest activity of any member; a hold (keep-until, the
+  latest across members) or a live claim Lease on **any** member's install
+  name holds the whole lane; and expiry uninstalls every application, then
+  every `-infra`, then every `-db` last. A failed member stops the later
+  rings. An extra database release must therefore be named
+  `<slot>-<lane>-db` to be part of its lane: a name such as
+  `<release>-atoom-db` does not end in a lane, so it is unattributed (below)
+  and never deleted. `Hold` and `Decommission` still accept an install name
+  (`<component>-<lane>`) as well as the lane; a hold takes the whole lane, a
+  decommission by install name takes that install's own releases.
+- **A tenant's TTL is its lane's tier's.** `emp-<slug>` gets the
+  `employee` tier's TTL, `ci-<run id>` the `ci` tier's. A `gemaal.io/ttl`
+  label on the tenant still wins, as in every tier.
 - **No lane, no TTL.** A tenant whose release carries no lane (a pre-lane
   name, a hyphen in the slug, a stray release) is **unattributed**: the
   plan keeps it with reason `unattributed`, it has no TTL, and it is
@@ -337,7 +351,8 @@ tiers:
   for it).
 - The CloudNativePG orphan sweep covers a `byLane` namespace like any
   other tier-selected one and attributes `<component>-<lane>-db` for every
-  valid lane. The engine does not sweep CloudNativePG Clusters (`<lane>-pg`)
+  valid lane; the objects of any database release of a lane are live while
+  any release of that lane exists. The engine does not sweep CloudNativePG Clusters (`<lane>-pg`)
   themselves; they go with the release that installed them.
 
 Ordering for a deployment: the engine must carry `tiers.<t>.byLane` before

@@ -4,6 +4,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/truvity/gemaal/pkg/lane"
 )
 
 const (
@@ -140,7 +142,9 @@ type (
 		// Tier is the namespace's tier label value.
 		Tier string `json:"tier" yaml:"tier"`
 
-		// Releases are the ring members in ring order: app, infra, db.
+		// Releases are the ring members in ring order: app, infra, db. A
+		// lane tenant of a by-lane tier holds every release of the lane:
+		// all its apps, then all its infra releases, then all its databases.
 		Releases []Release `json:"releases" yaml:"releases"`
 
 		// Ledger is the merged label state (app wins over infra, infra
@@ -172,8 +176,10 @@ type (
 		// by a last-activity stamp: LegacyHoldNote.
 		SleepHoldNote string `json:"sleep_hold_note,omitempty" yaml:"sleepHoldNote,omitempty"`
 
-		// Lane is the lane (emp-<slug> or ci-<run id>) the tenant's
-		// release family names, set in by-lane tiers only.
+		// Lane is the lane (emp-<slug> or ci-<run id>) the tenant IS, set
+		// in by-lane tiers only. A tenant with a Lane is named by it
+		// (Tenant.Release == Lane); a tenant of a by-lane tier with no
+		// Lane is unattributed.
 		Lane string `json:"lane,omitempty" yaml:"lane,omitempty"`
 
 		// Unattributed is true for a tenant of a by-lane tier whose name
@@ -330,6 +336,42 @@ func installOf(release string) string {
 	}
 
 	return strings.TrimSuffix(release, dbSuffix)
+}
+
+// tenantFor is the tenant a helm release belongs to.
+//
+// Outside a by-lane namespace it is the release's install (installOf), as
+// it always was. In a by-lane namespace the tenant is the LANE: every
+// release of the lane's family (<component>-<lane>, its -infra, and any
+// <slot>-<lane>-db) belongs to one tenant, named by the lane, so one
+// lane has one age, one TTL, one hold, one claim and one expiry. A
+// release that does not read as <component>-<lane> keeps its install as
+// its own tenant, which is unattributed and never deleted.
+func tenantFor(namespace string, byLane bool, release string) Tenant {
+	if byLane {
+		if l, ok := lane.FromRelease(release); ok {
+			return Tenant{Namespace: namespace, Release: l.Name}
+		}
+	}
+
+	return Tenant{Namespace: namespace, Release: installOf(release)}
+}
+
+// hasInstall reports whether a lane tenant has a member installed under
+// the given install name (<component>-<lane>): the name a harness claims,
+// holds and decommissions by. A tenant that is not a lane's has none.
+func (s TenantState) hasInstall(install string) bool {
+	if s.Lane == "" {
+		return false
+	}
+
+	for _, rel := range s.Releases {
+		if installOf(rel.Name) == install {
+			return true
+		}
+	}
+
+	return false
 }
 
 // ringOrder sequences a ring's uninstall: ring3 ("<rel>") first so app

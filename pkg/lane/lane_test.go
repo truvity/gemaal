@@ -165,3 +165,31 @@ func TestSplitDBRelease(t *testing.T) {
 		assert.False(t, ok, r)
 	}
 }
+
+func TestFromRelease(t *testing.T) {
+	tests := []struct {
+		release string
+		lane    string
+		ok      bool
+	}{
+		{"us-emp-abcde", "emp-abcde", true},
+		{"us-emp-abcde-infra", "emp-abcde", true},
+		{"us-emp-abcde-db", "emp-abcde", true},
+		{"atoom-emp-abcde-db", "emp-abcde", true}, // a second database of the lane
+		{"shop-ci-42-infra", "ci-42", true},
+		{"us-emp-abcde-atoom-db", "", false}, // the lane is not the last two segments of the base
+		{"us-emp-abcde-atoom", "", false},
+		{"keycloak-primary-db", "", false},
+		{"emp-abcde-db", "", false}, // no component
+		{"-db", "", false},
+		{"", "", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.release, func(t *testing.T) {
+			l, ok := lane.FromRelease(tt.release)
+			assert.Equal(t, tt.ok, ok)
+			assert.Equal(t, tt.lane, l.Name)
+		})
+	}
+}

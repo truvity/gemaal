@@ -237,3 +237,21 @@ func SplitDBRelease(release string) (component string, l Lane, ok bool) {
 
 	return SplitRelease(base)
 }
+
+// FromRelease returns the lane of any helm release of a lane's family:
+// the application release <component>-<lane>, its infra release
+// <component>-<lane>-infra, or a database release <slot>-<lane>-db. The
+// companion suffix is stripped first, then the name must split by
+// SplitRelease; a release outside the grammar (a primary or preview
+// release, a name like <component>-<lane>-<word>-db whose base does not
+// end in a lane) has no lane and ok is false.
+func FromRelease(release string) (l Lane, ok bool) {
+	base, found := strings.CutSuffix(release, InfraSuffix)
+	if !found {
+		base = strings.TrimSuffix(release, DBSuffix)
+	}
+
+	_, l, ok = SplitRelease(base)
+
+	return l, ok
+}

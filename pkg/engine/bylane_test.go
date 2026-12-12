@@ -134,18 +134,18 @@ func TestByLaneTierExpiresEachLaneByItsSuffix(t *testing.T) {
 		st := &p.Tenants[i]
 
 		switch st.Tenant.Release {
-		case "shop-emp-jdoe", "shop-emp-jane":
+		case "emp-jdoe", "emp-jane":
 			assert.Equal(t, 14*time.Hour, st.TTL)
 			assert.Equal(t, "lane-tier", st.TTLSource)
 			assert.Equal(t, "test", st.Tier, "the namespace's tier is still test")
-		case "shop-ci-123", "shop-ci-124":
+		case "ci-123", "ci-124":
 			assert.Equal(t, 2*time.Hour, st.TTL)
 			assert.Equal(t, "lane-tier", st.TTLSource)
 		}
 	}
 
-	assert.Equal(t, "emp-jdoe", findTenant(t, p, "shop-emp-jdoe").Lane)
-	assert.Equal(t, "ci-123", findTenant(t, p, "shop-ci-123").Lane)
+	assert.Equal(t, "emp-jdoe", findTenant(t, p, "emp-jdoe").Lane)
+	assert.Equal(t, "ci-123", findTenant(t, p, "ci-123").Lane)
 }
 
 func findTenant(t *testing.T, p *engine.Plan, release string) engine.TenantState {
@@ -242,12 +242,12 @@ tierLabel: example.com/tier
 	assert.Equal(t, engine.KeepLaneTierUnconfigured, keptReasons(p)[laneNS+"/shop-emp-jdoe"])
 
 	require.Len(t, p.Problems, 1)
-	assert.Equal(t, laneNS+"/shop-emp-jdoe", p.Problems[0].Target)
+	assert.Equal(t, laneNS+"/emp-jdoe", p.Problems[0].Target)
 	assert.Contains(t, p.Problems[0].Err, `tier "employee"`)
 
 	// And Apply will not take it even if the plan is edited.
 	p.Delete = append(p.Delete, engine.Action{
-		Item: engine.Item{Kind: engine.KindHelmRelease, Tenant: engine.Tenant{Namespace: laneNS, Release: "shop-emp-jdoe"}, ID: laneNS + "/shop-emp-jdoe"},
+		Item: engine.Item{Kind: engine.KindHelmRelease, Tenant: engine.Tenant{Namespace: laneNS, Release: "emp-jdoe"}, ID: laneNS + "/shop-emp-jdoe"},
 		Rule: engine.RuleTTLExpired,
 	})
 
@@ -317,10 +317,10 @@ func TestLastActivityStampExtendsTheAge(t *testing.T) {
 	assert.Equal(t, []string{laneNS + "/shop-emp-plain", laneNS + "/shop-emp-stale"}, deletedReleases(p))
 	assert.Equal(t, engine.KeepWithinTTL, keptReasons(p)[laneNS+"/shop-emp-woken"])
 
-	woken := findTenant(t, p, "shop-emp-woken")
+	woken := findTenant(t, p, "emp-woken")
 	assert.Equal(t, now.Add(-time.Hour), woken.LastActivity, "age = now - max(helm updated, last-activity)")
 	assert.Equal(t, now.Add(-time.Hour), woken.ActivityStamp)
-	assert.Equal(t, now.Add(-20*time.Hour), findTenant(t, p, "shop-emp-stale").LastActivity)
+	assert.Equal(t, now.Add(-20*time.Hour), findTenant(t, p, "emp-stale").LastActivity)
 }
 
 // The stamp on any ring member counts, and it applies to every tier.
@@ -373,7 +373,7 @@ func TestLastActivityStampGarbageHoldsTheTenant(t *testing.T) {
 		}
 	}
 
-	assert.Equal(t, []string{laneNS + "/shop-emp-junk", laneNS + "/shop-emp-soon"}, targets)
+	assert.Equal(t, []string{laneNS + "/emp-junk", laneNS + "/emp-soon"}, targets)
 }
 
 func sleepHold(until time.Time) map[string]string {
@@ -402,7 +402,7 @@ func TestSleepHoldHoldsASleptLaneUntilItsKeepUntil(t *testing.T) {
 
 	assert.Equal(t, []string{laneNS + "/shop-emp-over"}, deletedReleases(p), "expires at its keep-until")
 	assert.Equal(t, engine.KeepSleepHold, keptReasons(p)[laneNS+"/shop-emp-slept"])
-	assert.True(t, findTenant(t, p, "shop-emp-slept").SleepHeld)
+	assert.True(t, findTenant(t, p, "emp-slept").SleepHeld)
 }
 
 // A sleep hold counts for at most hold.max (7 days) past the lane's
@@ -463,7 +463,7 @@ func TestSleepHoldWithoutAStampIsCappedFromHelmUpdated(t *testing.T) {
 	assert.Equal(t, []string{laneNS + "/shop-emp-over"}, deletedReleases(p))
 	assert.Equal(t, engine.KeepSleepHold, keptReasons(p)[laneNS+"/shop-emp-within"])
 
-	for _, rel := range []string{"shop-emp-within", "shop-emp-over"} {
+	for _, rel := range []string{"emp-within", "emp-over"} {
 		assert.Equal(t, engine.LegacyHoldNote, findTenant(t, p, rel).SleepHoldNote, rel)
 	}
 
@@ -474,7 +474,7 @@ func TestSleepHoldWithoutAStampIsCappedFromHelmUpdated(t *testing.T) {
 
 	sp := plan(t, stamped)
 	assert.Empty(t, deletedReleases(sp))
-	assert.Empty(t, findTenant(t, sp, "shop-emp-new").SleepHoldNote)
+	assert.Empty(t, findTenant(t, sp, "emp-new").SleepHoldNote)
 }
 
 // Outside a by-lane namespace an unstamped hold is NOT capped: those
@@ -537,7 +537,7 @@ func TestByLaneKeepsLeaseAndKeepUntilBehaviour(t *testing.T) {
 	assert.Equal(t, engine.KeepUntilHolds, kept[laneNS+"/shop-emp-held"])
 	assert.Equal(t, engine.KeepClaimLive, kept[laneNS+"/shop-emp-claimed"])
 	assert.Equal(t, engine.KeepWithinTTL, kept[laneNS+"/shop-ci-7"])
-	assert.Equal(t, "label", findTenant(t, p, "shop-ci-7").TTLSource)
+	assert.Equal(t, "label", findTenant(t, p, "ci-7").TTLSource)
 }
 
 // The CNPG orphan sweep reaches a by-lane namespace and attributes the

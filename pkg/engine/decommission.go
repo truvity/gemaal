@@ -34,7 +34,11 @@ func (e ErrTenantClaimed) Error() string {
 }
 
 // Decommission plans and applies the deletion of ONE tenant's release
-// ring, now.
+// ring, now. In a by-lane namespace the tenant is the lane: naming the
+// lane (emp-<slug>, ci-<run id>) takes every release of it, in ring order
+// (every app, then every infra release, then every database release); naming
+// one install (<component>-<lane>, what a harness knows) takes only that
+// install's own ring, as it always did.
 //
 // It is the explicit end-of-life path, so the tenant's own keep-until
 // does NOT hold it — a keep-until exists to stop the TTL janitor, and
@@ -60,7 +64,11 @@ func (e *Engine) Decommission(ctx context.Context, namespace, release string, co
 		plan.Namespaces = append(plan.Namespaces, view.Namespaces[i].Name)
 	}
 
-	var target *TenantState
+	var (
+		target *TenantState
+		// install narrows a lane tenant to one install's ring; "" is all.
+		install string
+	)
 
 	for i := range view.Tenants {
 		t := &view.Tenants[i]
@@ -68,6 +76,17 @@ func (e *Engine) Decommission(ctx context.Context, namespace, release string, co
 			target = t
 
 			break
+		}
+	}
+
+	if target == nil {
+		for i := range view.Tenants {
+			t := &view.Tenants[i]
+			if t.Tenant.Namespace == namespace && t.hasInstall(release) {
+				target, install = t, release
+
+				break
+			}
 		}
 	}
 
@@ -85,7 +104,15 @@ func (e *Engine) Decommission(ctx context.Context, namespace, release string, co
 
 	plan.Tenants = []TenantState{*target}
 
+	if e.Config.TierByLane(target.Tier) {
+		plan.byLane = map[string]bool{namespace: true}
+	}
+
 	for _, rel := range target.Releases {
+		if install != "" && installOf(rel.Name) != install {
+			continue
+		}
+
 		plan.Delete = append(plan.Delete, Action{
 			Item: Item{
 				Kind:         KindHelmRelease,

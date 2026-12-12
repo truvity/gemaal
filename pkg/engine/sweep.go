@@ -39,6 +39,22 @@ func (n Narrow) matches(t Tenant) bool {
 	return true
 }
 
+// matchesState is matches for a tenant of the view. A lane tenant of a
+// by-lane namespace answers to its lane and to the install name of any of
+// its members: the plan of a lane is one decision, so a narrowing to one
+// install still plans the whole lane.
+func (n Narrow) matchesState(s *TenantState) bool {
+	if n.matches(s.Tenant) {
+		return true
+	}
+
+	if n.Release == "" || (n.Namespace != "" && s.Tenant.Namespace != n.Namespace) {
+		return false
+	}
+
+	return s.hasInstall(n.Release)
+}
+
 // Plan classifies everything in reach and returns what housekeeping
 // would do. It mutates nothing.
 func (e *Engine) Plan(ctx context.Context, narrow Narrow) (*Plan, error) {
@@ -63,7 +79,7 @@ func (e *Engine) planFromView(ctx context.Context, view *View, narrow Narrow) (*
 	}
 
 	for i := range view.Tenants {
-		if !narrow.matches(view.Tenants[i].Tenant) {
+		if !narrow.matchesState(&view.Tenants[i]) {
 			continue
 		}
 
@@ -176,6 +192,20 @@ func (e *Engine) classifyTenant(at time.Time, tenant *TenantState, plan *Plan) {
 			})
 		}
 	}
+}
+
+// liveTenant is the tenant whose liveness keeps an artifact: the
+// artifact's own tenant, or in a by-lane namespace the lane tenant of a
+// release that names a lane — an artifact of any release of a lane is live
+// while any release of that lane is.
+func liveTenant(tenant Tenant, plan *Plan) Tenant {
+	if plan.byLane[tenant.Namespace] {
+		if _, l, ok := lane.SplitRelease(tenant.Release); ok {
+			return Tenant{Namespace: tenant.Namespace, Release: l.Name}
+		}
+	}
+
+	return tenant
 }
 
 // laneAttributed reports whether a tenant's release names a lane.
@@ -335,7 +365,7 @@ func (e *Engine) classifyArtifacts(
 			plan.Keep = append(plan.Keep, Kept{Item: item, Reason: KeepUnknownTenantShape})
 		case !e.tierSelected(group.tenant.Namespace, plan):
 			plan.Keep = append(plan.Keep, Kept{Item: item, Reason: KeepOutOfReach})
-		case live[group.tenant]:
+		case live[liveTenant(group.tenant, plan)]:
 			plan.Keep = append(plan.Keep, Kept{Item: item, Reason: KeepReleaseLive})
 		case plan.byLane[group.tenant.Namespace] && !laneAttributed(group.tenant.Release):
 			// In a shared by-lane namespace an artifact whose tenant name
