@@ -20,6 +20,9 @@ says `gemaal install` is wrong.
 gemaalctl version
 gemaalctl whoami                     # identity evidence chain + resolved tenant
 gemaalctl install       [--chart …] [--infra-chart …] [--db-chart …] [--ttl …] [--keep-until …]
+gemaalctl up      [--fresh] [install flags]  # lane: install or reuse (wakes a slept lane); --fresh removes the tenant first
+gemaalctl status  [--server …]        # lane: awake/asleep/held, age, TTL left, hold-until
+gemaalctl url     [--installs-domain …] [--role …] [--all]  # lane: https://<lane>.<installs domain>
 gemaalctl uninstall                  # ring: <release>, then <release>-infra, then <release>-db
 gemaalctl decommission               # explicit end-of-life, NOW
 gemaalctl sleep   [--hold …]         # lane: keep-until hold, zero replicas, CNPG hibernation; nothing deleted
@@ -34,13 +37,24 @@ gemaalctl pipeline release-stable
 
 That is the whole of it. In particular:
 
-- **There is no `gemaalctl up`.** It has never existed. If you are migrating a
-  reference from the retired `barctl test --project=X --suffix=Y up`, the
-  nearest real command is `gemaalctl install`, and it does **not** take
-  `--project` or `--suffix` — the tenant is *resolved*, from the identity
-  evidence chain, not passed in. That is the whole design.
+- **`gemaalctl up` is lane-only, and takes no `--project` or `--suffix`.** It
+  is `install` for a lane (needs lane mode): a slept lane is woken, a running
+  one upgraded in place, and `--fresh` removes the resolved tenant's ring
+  first and installs from empty (CI's form, `up --fresh`). If you are
+  migrating a reference from the retired `barctl test --project=X --suffix=Y
+  up`, the tenant is *resolved*, from the identity evidence chain, not passed
+  in. That is the whole design.
 - `install` is a client-side `helm upgrade --install`. The service never
   installs anything; that separation is the point.
+- `status` and `url` read only. `status` asks the cluster (kubectl get) whether
+  the lane is asleep, and the gemaal service (`--server`, `GEMAAL_SERVER` or
+  `server` in gemaal.yaml; ListTenants) for age, TTL and the hold; without a
+  server only the state is shown. `url` takes the domain from
+  `--installs-domain` / `GEMAAL_INSTALLS_DOMAIN` / `installsDomain` in
+  gemaal.yaml, else from the ConfigMap `gemaal-lanes` the installation
+  publishes in its test namespace; it never guesses a host.
+- To keep an awake lane longer, use `extend` (`--namespace`, `--release`,
+  `--for`); there is no separate `hold` verb.
 - `sleep` and `wake` take the same tenant flags as `install` (plus
   `--hold`), never `--release`: they act on the resolved employee **lane**
   in the resolved namespace, and need lane mode. Lane mode is opt-in
@@ -61,10 +75,10 @@ guessing.
 This warning is not hypothetical. On 2026-08-16 an agent updating a consumer
 repo's docs was told "test installs are gemaal's now" and turned that
 repo-level fact into `gemaalctl up --project=${project} --suffix=${suffix}`,
-carrying the flags over from the retired tool and inventing the verb. It then
-"verified" by grepping documentation, which measures how often a mistake has
-been repeated rather than whether it is true. `up` appears nowhere in this
-repo.
+carrying the flags over from the retired tool and inventing the verb (it did
+not exist then; a lane-only `up` does now, and still has no `--project` or
+`--suffix`). It then "verified" by grepping documentation, which measures how
+often a mistake has been repeated rather than whether it is true.
 
 **A plausible command that fails is worse than an admission that you do not
 know the command.** If you cannot verify an invocation, write that it is
