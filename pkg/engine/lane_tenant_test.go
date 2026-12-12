@@ -449,3 +449,21 @@ func TestLaneTenantArtifactsLiveWhileAnyLaneReleaseExists(t *testing.T) {
 
 	assert.Equal(t, []string{"s3://example-test/" + laneNS + "/atoom-emp-gone/"}, deleted)
 }
+
+// A release named exactly a bare lane shares that lane's tenant key but is
+// not its member: it stays unattributed and is never uninstalled, while the
+// lane itself is judged and deleted as usual.
+func TestLaneTenantBareLaneNamedReleaseIsNotTheLane(t *testing.T) {
+	e := laneEngine(t, laneConfig(t, ""), append(laneFamily(900*time.Hour),
+		laneRelease("emp-abcde", 900*time.Hour)), nil)
+
+	p := plan(t, e)
+
+	assert.Equal(t, engine.KeepUnattributed, keptReasons(p)[laneNS+"/emp-abcde"])
+	assert.Len(t, deletedReleases(p), 4)
+
+	_, err := e.Apply(context.Background(), p, true, "test")
+	require.NoError(t, err)
+	assert.NotContains(t, e.Helm.(*fakeHelm).uninstalled, laneNS+"/emp-abcde")
+	assert.Len(t, e.Helm.(*fakeHelm).uninstalled, 4)
+}
