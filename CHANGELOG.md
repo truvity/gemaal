@@ -32,6 +32,11 @@ notes](https://github.com/truvity/gemaal/releases) and the git history.
   such as `--set a={DER}` and `--set a={a,b}` work unchanged, and `{cluster}`
   is not a placeholder. `{lane}` outside lane mode is an error naming the
   flag. Values files are not touched.
+- **`--timeout` for `gemaalctl install`, `up`, `uninstall` and `decommission`**
+  (a Go duration, env `GEMAAL_TIMEOUT`): bounds each helm `--wait`, one value
+  for every release of the ring and for the removal of `up --fresh`. Unset or
+  `0` keeps the 10m default, so the helm arguments are unchanged; a negative
+  value is refused before any helm call.
 
 ## v0.30.0
 
