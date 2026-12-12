@@ -16,6 +16,11 @@ notes](https://github.com/truvity/gemaal/releases) and the git history.
   `--installs-domain`, `installsDomain` in gemaal.yaml, or the `gemaal-lanes`
   ConfigMap the installation publishes in its test namespace. All three need
   lane mode; `install` is unchanged.
+- **`gemaalctl open`** opens a lane in a browser behind its gate. A loopback proxy
+  (`127.0.0.1`) adds the gate token header to each request it forwards to the lane
+  host; the token comes from `--token-command`, `--token-stdin` or
+  `GEMAAL_GATE_TOKEN` and stays in memory: never written to a file, a URL, a
+  query string or a log. New package `pkg/gateproxy`.
 
 ## v0.29.0
 
