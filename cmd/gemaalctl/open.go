@@ -64,7 +64,7 @@ func openCommand() *cli.Command {
 				Name:  "token-stdin",
 				Usage: "read the gate token from the first line of stdin (else " + EnvGateToken + ")",
 			},
-			&cli.StringFlag{Name: "gate-header", Usage: "the header the gate reads (default: the installation's, else " + harness.DefaultGateHeader + ")"},
+			&cli.StringFlag{Name: "gate-header", Usage: "the header the gate reads (default: the installation's gate.header, else " + harness.DefaultGateHeader + ")"},
 			&cli.StringFlag{Name: "gate-audience", Usage: "the gate's audience for {audience} (default: the installation's)"},
 			&cli.IntFlag{Name: "port", Usage: "loopback port to listen on (default: a free one)"},
 			&cli.StringFlag{Name: "path", Usage: "path to open on the lane host", Value: "/"},
@@ -124,6 +124,11 @@ func openAction(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 
+	// iss and aud are compared as the gate file names them (decoded, not
+	// verified): a token for another audience fails here, with its claims
+	// named, not as a 401 per request.
+	token = gateproxy.Checked(token, hosts.Gate.Issuer, audience)
+
 	// The first token is fetched before anything listens or opens, so a
 	// missing or refused token is the first thing the person sees.
 	if _, err := token(ctx); err != nil {
@@ -136,7 +141,7 @@ func openAction(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	proxy := &gateproxy.Proxy{
-		Target: &url.URL{Scheme: "https", Host: host}, Header: header, Token: token, Transport: gateTransport,
+		Target: &url.URL{Scheme: "https", Host: host}, Header: header, Token: token, Transport: gateTransport, Stderr: os.Stderr,
 	}
 	local := "http://" + ln.Addr().String() + path
 
