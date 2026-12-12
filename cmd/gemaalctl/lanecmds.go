@@ -90,7 +90,12 @@ func upCommand() *cli.Command {
 					return err
 				}
 
-				cluster := &harness.Cluster{Kubecontext: opts.Kubecontext, Kubeconfig: opts.Kubeconfig, Runner: newRunner()}
+				timeout, err := helmTimeout(cmd)
+				if err != nil {
+					return err
+				}
+
+				cluster := &harness.Cluster{Kubecontext: opts.Kubecontext, Kubeconfig: opts.Kubeconfig, Runner: newRunner(), HelmTimeout: timeout}
 
 				if err := removeLane(ctx, cmd.Root().Writer, cluster, tenant, "removed"); err != nil {
 					return err

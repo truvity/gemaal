@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -628,6 +629,8 @@ func writeAppYAML(t *testing.T, app string) string {
 
 func TestAppKeyOfGemaalYAMLIsTheDefaultApp(t *testing.T) {
 	clearTenantEnv(t)
+	// A static email: the identity chain must not reach for aws or kubectl.
+	t.Setenv(identity.EnvEmail, "j.doe@example.com")
 	stubTheRunner(t)
 	t.Setenv("GEMAAL_APP", "")
 
@@ -638,6 +641,8 @@ func TestAppKeyOfGemaalYAMLIsTheDefaultApp(t *testing.T) {
 
 func TestAppPrecedenceFlagThenEnvThenConfig(t *testing.T) {
 	clearTenantEnv(t)
+	// A static email: the identity chain must not reach for aws or kubectl.
+	t.Setenv(identity.EnvEmail, "j.doe@example.com")
 	stubTheRunner(t)
 
 	cfg := writeAppYAML(t, "fromconfig")
@@ -672,4 +677,108 @@ func TestBadAppKeyIsRefused(t *testing.T) {
 	_, err := runCLI(t, "whoami", "--config", writeAppYAML(t, "Bad_App"), "-n", "emp-jdoe")
 	require.ErrorContains(t, err, "app:")
 	require.ErrorContains(t, err, "Bad_App")
+}
+
+// timeoutsOf returns the --timeout of every helm call in the recording
+// whose verb is one of verbs, in order.
+func timeoutsOf(s *cliStubRunner, verbs ...string) []string {
+	var out []string
+
+	for _, argv := range s.calls {
+		if len(argv) < 2 || argv[0] != "helm" || !slices.Contains(verbs, argv[1]) {
+			continue
+		}
+
+		got := "(none)"
+
+		for i, a := range argv {
+			if a == "--timeout" && i+1 < len(argv) {
+				got = argv[i+1]
+			}
+		}
+
+		out = append(out, got)
+	}
+
+	return out
+}
+
+func TestInstallWithoutTimeoutKeepsTheDefault(t *testing.T) {
+	clearTenantEnv(t)
+	t.Setenv("GEMAAL_TIMEOUT", "")
+
+	s := stubTheRunner(t)
+
+	_, err := runCLI(t, "install", "-n", "emp-jdoe", "-r", "myapp",
+		"--chart", "app.tgz", "--infra-chart", "infra.tgz", "--db-chart", "db.tgz")
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"10m0s", "10m0s", "10m0s"}, timeoutsOf(s, "upgrade"))
+}
+
+func TestInstallTimeoutReachesEveryRelease(t *testing.T) {
+	clearTenantEnv(t)
+
+	s := stubTheRunner(t)
+
+	_, err := runCLI(t, "install", "-n", "emp-jdoe", "-r", "myapp",
+		"--chart", "app.tgz", "--infra-chart", "infra.tgz", "--db-chart", "db.tgz", "--timeout", "15m")
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"15m0s", "15m0s", "15m0s"}, timeoutsOf(s, "upgrade"), "db, infra and app")
+}
+
+func TestInstallTimeoutFromTheEnvironmentAndFlagWins(t *testing.T) {
+	clearTenantEnv(t)
+	t.Setenv("GEMAAL_TIMEOUT", "20m")
+
+	s := stubTheRunner(t)
+
+	_, err := runCLI(t, "install", "-n", "emp-jdoe", "-r", "myapp", "--chart", "app.tgz")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"20m0s"}, timeoutsOf(s, "upgrade"), "GEMAAL_TIMEOUT sets it")
+
+	s = stubTheRunner(t)
+
+	_, err = runCLI(t, "install", "-n", "emp-jdoe", "-r", "myapp", "--chart", "app.tgz", "--timeout", "3m")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"3m0s"}, timeoutsOf(s, "upgrade"), "--timeout beats the environment")
+}
+
+func TestTimeoutZeroKeepsTheDefault(t *testing.T) {
+	clearTenantEnv(t)
+
+	s := stubTheRunner(t)
+
+	_, err := runCLI(t, "install", "-n", "emp-jdoe", "-r", "myapp", "--chart", "app.tgz", "--timeout", "0")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"10m0s"}, timeoutsOf(s, "upgrade"))
+}
+
+func TestNegativeTimeoutIsRefusedBeforeAnyHelmCall(t *testing.T) {
+	clearTenantEnv(t)
+
+	for _, args := range [][]string{
+		{"install", "-n", "emp-jdoe", "-r", "myapp", "--chart", "app.tgz"},
+		{"install", "-n", "emp-jdoe", "-r", "myapp", "--chart", "app.tgz", "--infra-chart", "infra.tgz"},
+		{"uninstall", "-n", "emp-jdoe", "-r", "myapp"},
+		{"decommission", "-n", "emp-jdoe", "-r", "myapp"},
+	} {
+		s := stubTheRunner(t)
+
+		_, err := runCLI(t, append(args, "--timeout=-1m")...)
+		require.ErrorContains(t, err, "--timeout", args[0])
+		require.ErrorContains(t, err, "negative", args[0])
+		assert.Empty(t, s.calls, "%s: refused before any helm or kubectl call", args[0])
+	}
+}
+
+func TestUninstallTimeoutReachesEveryRelease(t *testing.T) {
+	clearTenantEnv(t)
+
+	s := stubTheRunner(t)
+
+	_, err := runCLI(t, "uninstall", "-n", "emp-jdoe", "-r", "myapp", "--timeout", "7m")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"7m0s", "7m0s", "7m0s"}, timeoutsOf(s, "uninstall"))
 }

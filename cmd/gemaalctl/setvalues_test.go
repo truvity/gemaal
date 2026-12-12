@@ -112,7 +112,7 @@ func TestSetOtherBracesPassByteForByte(t *testing.T) {
 	tenant := harness.Tenant{Namespace: "ns", Release: "rel", Lane: "emp-jdoe"}
 
 	for _, entry := range []string{
-		"k={cluster}", "k={x}", "k={Lane}", "k={ lane }", "k={lane", "k=lane}", "k={", "k={{", "k=}{", "k={{x}}",
+		"k={cluster}", "k={x}", "k={Lane}", "k={ lane }", "k={lane", "k=a{lane-b", "k=lane}", "k={", "k={{", "k=}{", "k={{x}}",
 	} {
 		got, err := expandSetEntry("set", entry, tenant)
 		require.NoError(t, err, entry)
