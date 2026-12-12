@@ -300,7 +300,7 @@ func installCommand() *cli.Command {
 			&cli.StringSliceFlag{
 				Name: "set",
 				Usage: "passed through to helm --set for BOTH the infra and the app release; " +
-					"{lane}, {release} and {namespace} in the value expand to the resolved tenant ({{ is a literal {)",
+					"{lane}, {release} and {namespace} in the value expand to the resolved tenant (any other brace is left as it is)",
 			},
 			&cli.StringSliceFlag{
 				Name:  "infra-values",
