@@ -16,6 +16,11 @@ notes](https://github.com/truvity/gemaal/releases) and the git history.
   its own `--set`. `--infra-values`/`--infra-set` without `--infra-chart` are
   refused, naming the flag. For charts whose infra schema refuses the app's
   keys, or where one key means different things in the two charts.
+- **`--version` and `--infra-version` for `gemaalctl install` and `up`:**
+  `--version` sets the application chart's version (helm `--version`, needed
+  for an OCI chart reference) and `--infra-version` the infra chart's,
+  defaulting to `--version` since one product usually versions both together.
+  `--db-version` is unchanged. With neither set, helm gets no `--version`.
 
 ## v0.30.0
 

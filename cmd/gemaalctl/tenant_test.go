@@ -531,3 +531,88 @@ func TestInstallInfraValuesWithoutInfraChartIsRefused(t *testing.T) {
 		assert.Empty(t, s.calls, "refused before helm runs")
 	}
 }
+
+// versionOf returns the --version of the helm install of one release, ""
+// when it carries none.
+func versionOf(t *testing.T, s *cliStubRunner, release string) string {
+	t.Helper()
+
+	for _, argv := range s.calls {
+		if len(argv) > 3 && argv[0] == "helm" && argv[1] == "upgrade" && argv[3] == release {
+			for i, a := range argv {
+				if a == "--version" && i+1 < len(argv) {
+					return argv[i+1]
+				}
+			}
+
+			return ""
+		}
+	}
+
+	t.Fatalf("no helm install of %s in %v", release, s.joined())
+
+	return ""
+}
+
+func TestInstallVersionPinsAppAndDefaultsInfra(t *testing.T) {
+	clearTenantEnv(t)
+
+	s := stubTheRunner(t)
+
+	_, err := runCLI(t, "install", "-n", "emp-jdoe", "-r", "myapp",
+		"--chart", "oci://charts.example/app", "--infra-chart", "oci://charts.example/infra",
+		"--db-chart", "oci://charts.example/db", "--db-version", "9.9.9", "--version", "1.2.3")
+	require.NoError(t, err)
+
+	assert.Equal(t, "1.2.3", versionOf(t, s, "myapp"))
+	assert.Equal(t, "1.2.3", versionOf(t, s, "myapp-infra"), "--infra-version defaults to --version")
+	assert.Equal(t, "9.9.9", versionOf(t, s, "myapp-db"), "--db-version is its own")
+}
+
+func TestInstallInfraVersionOverridesOnlyInfra(t *testing.T) {
+	clearTenantEnv(t)
+
+	s := stubTheRunner(t)
+
+	_, err := runCLI(t, "install", "-n", "emp-jdoe", "-r", "myapp",
+		"--chart", "oci://charts.example/app", "--infra-chart", "oci://charts.example/infra",
+		"--version", "1.2.3", "--infra-version", "0.9.0")
+	require.NoError(t, err)
+
+	assert.Equal(t, "1.2.3", versionOf(t, s, "myapp"))
+	assert.Equal(t, "0.9.0", versionOf(t, s, "myapp-infra"))
+}
+
+func TestInstallWithoutVersionsPassesNone(t *testing.T) {
+	clearTenantEnv(t)
+
+	s := stubTheRunner(t)
+
+	_, err := runCLI(t, "install", "-n", "emp-jdoe", "-r", "myapp", "--chart", "app.tgz", "--infra-chart", "infra.tgz")
+	require.NoError(t, err)
+
+	for _, call := range s.joined() {
+		assert.NotContains(t, call, "--version")
+	}
+}
+
+func TestInstallSingleReleaseVersion(t *testing.T) {
+	clearTenantEnv(t)
+
+	s := stubTheRunner(t)
+
+	_, err := runCLI(t, "install", "-n", "emp-jdoe", "-r", "myapp", "--chart", "oci://charts.example/app", "--version", "2.0.0")
+	require.NoError(t, err)
+
+	assert.Equal(t, "2.0.0", versionOf(t, s, "myapp"))
+}
+
+func TestInstallInfraVersionWithoutInfraChartIsRefused(t *testing.T) {
+	clearTenantEnv(t)
+
+	s := stubTheRunner(t)
+
+	_, err := runCLI(t, "install", "-n", "emp-jdoe", "-r", "myapp", "--chart", "app.tgz", "--infra-version", "1.0.0")
+	require.ErrorContains(t, err, "--infra-version needs --infra-chart")
+	assert.Empty(t, s.calls)
+}

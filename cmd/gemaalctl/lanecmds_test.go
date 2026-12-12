@@ -567,3 +567,21 @@ func TestUpFreshRefusesInfraValuesWithoutInfraChartBeforeRemovingAnything(t *tes
 	require.ErrorContains(t, err, "--infra-set needs --infra-chart")
 	assert.Empty(t, s.calls, "the lane is not removed for a flag mistake")
 }
+
+func TestUpPassesVersionsToTheirReleases(t *testing.T) {
+	clearTenantEnv(t)
+	t.Setenv(identity.EnvEmail, "j.doe@example.com")
+
+	s := stubTheRunner(t)
+	s.on("helm version", "v4.3.0")
+	s.on("kubectl get deployments,statefulsets -n acme-shop-customer-test -o json", runningLaneJSON)
+	quietCluster(s)
+
+	_, err := runCLI(t, "up", "--config", writeLanesYAML(t, ""), "--app", "myapp",
+		"--chart", "oci://charts.example/app", "--infra-chart", "oci://charts.example/infra",
+		"--version", "1.2.3", "--infra-version", "0.9.0")
+	require.NoError(t, err)
+
+	assert.Equal(t, "1.2.3", versionOf(t, s, "myapp-emp-jdoe"))
+	assert.Equal(t, "0.9.0", versionOf(t, s, "myapp-emp-jdoe-infra"))
+}
