@@ -41,8 +41,9 @@ cover the idle switch.
 ### Cluster values and strict schemas
 
 `clusters.<kubecontext>.values` in gemaal.yaml is opaque: `install` and `up`
-hand it to helm as the top-level key `gemaal`, so it reaches EVERY release of
-the ring (db, infra and app) as `.Values.gemaal`. A chart whose values schema
+hand it to helm as the top-level key `gemaal`, so it reaches the infra and
+app releases as `.Values.gemaal` (the database release does not get it: it
+takes only the `--db-*` values). A chart whose values schema
 sets `additionalProperties: false` at the top level refuses a key it does not
 declare. For such a product either leave `values` empty, or allow a `gemaal`
 key in the chart's schema.
