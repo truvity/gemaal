@@ -3,6 +3,20 @@
 One heading per release; full detail lives in the [release
 notes](https://github.com/truvity/gemaal/releases) and the git history.
 
+## Unreleased
+
+**Added:**
+
+- **Per-release values for `gemaalctl install` and `up`:** `--infra-values` and
+  `--infra-set` reach only the `<release>-infra` release, `--app-values` and
+  `--app-set` only the application release. `--values`/`-f` and `--set` stay
+  shared (both releases) and `--db-values`/`--db-set` stay database-only, so
+  existing invocations are unchanged. Each release gets the gemaal.yaml cluster
+  values, the shared `--values`, its own `--values`, the shared `--set`, then
+  its own `--set`. `--infra-values`/`--infra-set` without `--infra-chart` are
+  refused, naming the flag. For charts whose infra schema refuses the app's
+  keys, or where one key means different things in the two charts.
+
 ## v0.30.0
 
 **Added:**

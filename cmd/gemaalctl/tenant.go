@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/urfave/cli/v3"
@@ -276,11 +277,27 @@ func installCommand() *cli.Command {
 			&cli.StringSliceFlag{
 				Name:    "values",
 				Aliases: []string{"f"},
-				Usage:   "passed to helm --values, after the gemaal.yaml cluster values (later wins)",
+				Usage:   "passed to helm --values for BOTH the infra and the app release, after the gemaal.yaml cluster values (later wins)",
 			},
 			&cli.StringSliceFlag{
 				Name:  "set",
-				Usage: "passed through to helm --set",
+				Usage: "passed through to helm --set for BOTH the infra and the app release",
+			},
+			&cli.StringSliceFlag{
+				Name:  "infra-values",
+				Usage: "passed to helm --values for the <release>-infra release only, after the shared --values (needs --infra-chart)",
+			},
+			&cli.StringSliceFlag{
+				Name:  "infra-set",
+				Usage: "passed to helm --set for the <release>-infra release only, after the shared --set (needs --infra-chart)",
+			},
+			&cli.StringSliceFlag{
+				Name:  "app-values",
+				Usage: "passed to helm --values for the <release> (application) release only, after the shared --values",
+			},
+			&cli.StringSliceFlag{
+				Name:  "app-set",
+				Usage: "passed to helm --set for the <release> (application) release only, after the shared --set",
 			},
 			&cli.BoolFlag{
 				Name:  "build",
@@ -293,6 +310,10 @@ func installCommand() *cli.Command {
 			},
 		),
 		Action: func(ctx context.Context, cmd *cli.Command) error {
+			if err := checkInstallFlags(cmd); err != nil {
+				return err
+			}
+
 			opts, cfg, err := tenantOptions(cmd)
 			if err != nil {
 				return err
@@ -338,23 +359,28 @@ func installCommand() *cli.Command {
 
 			if infra != "" || db != "" {
 				err = cluster.InstallPair(ctx, tenant, harness.Pair{
-					InfraChart:    infra,
-					AppChart:      cmd.String("chart"),
-					ValuesFiles:   values,
-					Set:           cmd.StringSlice("set"),
-					DBChart:       db,
-					DBValuesFiles: cmd.StringSlice("db-values"),
-					DBSet:         cmd.StringSlice("db-set"),
-					DBVersion:     cmd.String("db-version"),
-					Labels:        labels,
+					InfraChart:       infra,
+					AppChart:         cmd.String("chart"),
+					ValuesFiles:      values,
+					Set:              cmd.StringSlice("set"),
+					InfraValuesFiles: cmd.StringSlice("infra-values"),
+					InfraSet:         cmd.StringSlice("infra-set"),
+					AppValuesFiles:   cmd.StringSlice("app-values"),
+					AppSet:           cmd.StringSlice("app-set"),
+					DBChart:          db,
+					DBValuesFiles:    cmd.StringSlice("db-values"),
+					DBSet:            cmd.StringSlice("db-set"),
+					DBVersion:        cmd.String("db-version"),
+					Labels:           labels,
 				})
 			} else {
+				// One release: --app-values/--app-set are its own, after the shared.
 				err = cluster.Install(ctx, tenant.Namespace, harness.Install{
 					Lane:        tenant.Lane,
 					Release:     tenant.Release,
 					Chart:       cmd.String("chart"),
-					ValuesFiles: values,
-					Set:         cmd.StringSlice("set"),
+					ValuesFiles: slices.Concat(values, cmd.StringSlice("app-values")),
+					Set:         slices.Concat(cmd.StringSlice("set"), cmd.StringSlice("app-set")),
 					Labels:      labels,
 				})
 			}
@@ -368,6 +394,23 @@ func installCommand() *cli.Command {
 			return nil
 		},
 	}
+}
+
+// checkInstallFlags refuses flag combinations that cannot mean anything,
+// before any helm call or lane removal: --infra-values and --infra-set
+// address the <release>-infra release, which only exists with --infra-chart.
+func checkInstallFlags(cmd *cli.Command) error {
+	if cmd.String("infra-chart") != "" {
+		return nil
+	}
+
+	for _, name := range []string{"infra-values", "infra-set"} {
+		if len(cmd.StringSlice(name)) > 0 {
+			return fmt.Errorf("--%s needs --infra-chart: there is no %s release to pass it to", name, "<release>-infra")
+		}
+	}
+
+	return nil
 }
 
 // installLabels assembles the ledger stamp from the flags, deriving the
