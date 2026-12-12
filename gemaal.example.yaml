@@ -2,6 +2,12 @@
 # reads (pkg/gemaalcfg). The file is OPTIONAL: everything in it is a
 # default, and flags / GEMAAL_* env always win.
 
+# The application name: the default for --app when neither the flag nor
+# GEMAAL_APP is set (precedence: --app, then GEMAAL_APP, then this). A
+# standing install's release; in lane mode the <app> of <app>-<lane>.
+# A lowercase RFC 1123 label starting with a letter.
+#app: shop
+
 # Template for the identity-derived standing namespace, rendered with
 # the resolved slug. {slug} is the only substitution. Default: emp-{slug}.
 personalNamespace: emp-{slug}
