@@ -535,3 +535,100 @@ func TestHelpListsTheLaneCommands(t *testing.T) {
 		assert.Contains(t, out, name)
 	}
 }
+
+func TestUpPassesPerReleaseValuesToTheirRelease(t *testing.T) {
+	clearTenantEnv(t)
+	t.Setenv(identity.EnvEmail, "j.doe@example.com")
+
+	s := stubTheRunner(t)
+	s.on("helm version", "v4.3.0")
+	s.on("kubectl get deployments,statefulsets -n acme-shop-customer-test -o json", runningLaneJSON)
+	quietCluster(s)
+
+	_, err := runCLI(t, "up", "--config", writeLanesYAML(t, ""), "--app", "myapp",
+		"--chart", "app.tgz", "--infra-chart", "infra.tgz",
+		"-f", "shared.yaml", "--infra-set", "infra=1", "--app-set", "app=1", "--app-values", "app.yaml")
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"--values shared.yaml", "--set infra=1"}, releaseValueArgs(t, s, "myapp-emp-jdoe-infra"))
+	assert.Equal(t, []string{"--values shared.yaml", "--values app.yaml", "--set app=1"}, releaseValueArgs(t, s, "myapp-emp-jdoe"))
+}
+
+func TestUpFreshRefusesInfraValuesWithoutInfraChartBeforeRemovingAnything(t *testing.T) {
+	clearTenantEnv(t)
+	t.Setenv(identity.EnvEmail, "j.doe@example.com")
+
+	s := stubTheRunner(t)
+	s.on("helm version", "v4.3.0")
+	s.on("kubectl get secrets", releaseSecretTable("myapp-emp-jdoe"))
+
+	_, err := runCLI(t, "up", "--fresh", "--config", writeLanesYAML(t, ""), "--app", "myapp",
+		"--chart", "app.tgz", "--infra-set", "x=1")
+	require.ErrorContains(t, err, "--infra-set needs --infra-chart")
+	assert.Empty(t, s.calls, "the lane is not removed for a flag mistake")
+}
+
+func TestUpPassesVersionsToTheirReleases(t *testing.T) {
+	clearTenantEnv(t)
+	t.Setenv(identity.EnvEmail, "j.doe@example.com")
+
+	s := stubTheRunner(t)
+	s.on("helm version", "v4.3.0")
+	s.on("kubectl get deployments,statefulsets -n acme-shop-customer-test -o json", runningLaneJSON)
+	quietCluster(s)
+
+	_, err := runCLI(t, "up", "--config", writeLanesYAML(t, ""), "--app", "myapp",
+		"--chart", "oci://charts.example/app", "--infra-chart", "oci://charts.example/infra",
+		"--version", "1.2.3", "--infra-version", "0.9.0")
+	require.NoError(t, err)
+
+	assert.Equal(t, "1.2.3", versionOf(t, s, "myapp-emp-jdoe"))
+	assert.Equal(t, "0.9.0", versionOf(t, s, "myapp-emp-jdoe-infra"))
+}
+
+func TestUpTimeoutReachesDbInfraAndApp(t *testing.T) {
+	clearTenantEnv(t)
+	t.Setenv(identity.EnvEmail, "j.doe@example.com")
+
+	s := stubTheRunner(t)
+	s.on("helm version", "v4.3.0")
+	s.on("kubectl get deployments,statefulsets -n acme-shop-customer-test -o json", runningLaneJSON)
+	quietCluster(s)
+
+	_, err := runCLI(t, "up", "--config", writeLanesYAML(t, ""), "--app", "myapp",
+		"--chart", "app.tgz", "--infra-chart", "infra.tgz", "--db-chart", "db.tgz", "--timeout", "15m")
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"15m0s", "15m0s", "15m0s"}, timeoutsOf(s, "upgrade"), "db, infra, app")
+}
+
+func TestUpFreshTimeoutReachesTheRemovalAndTheInstall(t *testing.T) {
+	clearTenantEnv(t)
+	t.Setenv(identity.EnvEmail, "j.doe@example.com")
+
+	s := stubTheRunner(t)
+	s.on("helm version", "v4.3.0")
+	s.on("kubectl get deployments,statefulsets -n acme-shop-customer-test -o json", runningLaneJSON)
+	s.on("kubectl get clusters.postgresql.cnpg.io", `{"items":[]}`)
+	s.on("kubectl get secrets", releaseSecretTable("myapp-emp-jdoe", "myapp-emp-jdoe-infra"))
+
+	_, err := runCLI(t, "up", "--fresh", "--config", writeLanesYAML(t, ""), "--app", "myapp",
+		"--chart", "app.tgz", "--infra-chart", "infra.tgz", "--timeout", "15m")
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"15m0s", "15m0s"}, timeoutsOf(s, "uninstall"))
+	assert.Equal(t, []string{"15m0s", "15m0s"}, timeoutsOf(s, "upgrade"))
+}
+
+func TestUpNegativeTimeoutIsRefusedBeforeFreshRemovesAnything(t *testing.T) {
+	clearTenantEnv(t)
+	t.Setenv(identity.EnvEmail, "j.doe@example.com")
+
+	s := stubTheRunner(t)
+	s.on("kubectl get secrets", releaseSecretTable("myapp-emp-jdoe"))
+
+	_, err := runCLI(t, "up", "--fresh", "--config", writeLanesYAML(t, ""), "--app", "myapp",
+		"--chart", "app.tgz", "--timeout=-5s")
+	require.ErrorContains(t, err, "--timeout -5s: must not be negative")
+	assert.Empty(t, s.calls)
+}

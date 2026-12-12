@@ -65,6 +65,11 @@ func upCommand() *cli.Command {
 				"(decommission does), so use it for a lane nobody else runs against",
 		}),
 		Action: func(ctx context.Context, cmd *cli.Command) error {
+			// Before --fresh removes anything: a flag mistake must not cost the lane.
+			if err := checkInstallFlags(cmd); err != nil {
+				return err
+			}
+
 			opts, _, err := tenantOptions(cmd)
 			if err != nil {
 				return err
@@ -81,7 +86,16 @@ func upCommand() *cli.Command {
 					return err
 				}
 
-				cluster := &harness.Cluster{Kubecontext: opts.Kubecontext, Kubeconfig: opts.Kubeconfig, Runner: newRunner()}
+				if _, err := expandInstallSets(cmd, tenant); err != nil {
+					return err
+				}
+
+				timeout, err := helmTimeout(cmd)
+				if err != nil {
+					return err
+				}
+
+				cluster := &harness.Cluster{Kubecontext: opts.Kubecontext, Kubeconfig: opts.Kubeconfig, Runner: newRunner(), HelmTimeout: timeout}
 
 				if err := removeLane(ctx, cmd.Root().Writer, cluster, tenant, "removed"); err != nil {
 					return err

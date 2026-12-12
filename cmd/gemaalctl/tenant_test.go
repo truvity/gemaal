@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -428,4 +429,356 @@ func valuesArgs(argv []string) []string {
 	}
 
 	return out
+}
+
+// releaseValueArgs returns, for the helm install of one release, its
+// --values and --set arguments in order ("--values f", "--set k=v").
+func releaseValueArgs(t *testing.T, s *cliStubRunner, release string) []string {
+	t.Helper()
+
+	for _, argv := range s.calls {
+		if len(argv) > 3 && argv[0] == "helm" && argv[1] == "upgrade" && argv[3] == release {
+			var out []string
+
+			for i, a := range argv {
+				if (a == "--values" || a == "--set") && i+1 < len(argv) {
+					out = append(out, a+" "+argv[i+1])
+				}
+			}
+
+			return out
+		}
+	}
+
+	t.Fatalf("no helm install of %s in %v", release, s.joined())
+
+	return nil
+}
+
+func TestInstallPerReleaseValuesReachOnlyTheirRelease(t *testing.T) {
+	clearTenantEnv(t)
+
+	s := stubTheRunner(t)
+
+	_, err := runCLI(t, "install", "-n", "emp-jdoe", "-r", "myapp",
+		"--chart", "app.tgz", "--infra-chart", "infra.tgz",
+		"-f", "shared.yaml", "--set", "shared=1",
+		"--infra-values", "infra.yaml", "--infra-set", "infra=1",
+		"--app-values", "app.yaml", "--app-set", "app=1",
+	)
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"--values shared.yaml", "--values infra.yaml", "--set shared=1", "--set infra=1"},
+		releaseValueArgs(t, s, "myapp-infra"), "shared reaches infra, then its own; no app keys")
+	assert.Equal(t, []string{"--values shared.yaml", "--values app.yaml", "--set shared=1", "--set app=1"},
+		releaseValueArgs(t, s, "myapp"), "shared reaches the app, then its own; no infra keys")
+}
+
+func TestInstallClusterValuesComeBeforeSharedAndOwnValues(t *testing.T) {
+	clearTenantEnv(t)
+
+	s := stubTheRunner(t)
+
+	_, err := runCLI(t, "install", "--config", writeGemaalYAML(t), "-c", "devel@oidc", "-n", "emp-jdoe", "-r", "myapp",
+		"--chart", "app.tgz", "--infra-chart", "infra.tgz",
+		"-f", "shared.yaml", "--infra-values", "infra.yaml", "--app-values", "app.yaml")
+	require.NoError(t, err)
+
+	infra, app := releaseValueArgs(t, s, "myapp-infra"), releaseValueArgs(t, s, "myapp")
+
+	require.Len(t, infra, 3)
+	require.Len(t, app, 3)
+	assert.Contains(t, infra[0], "gemaal-values-")
+	assert.Contains(t, app[0], "gemaal-values-")
+	assert.Equal(t, []string{"--values shared.yaml", "--values infra.yaml"}, infra[1:])
+	assert.Equal(t, []string{"--values shared.yaml", "--values app.yaml"}, app[1:])
+}
+
+func TestInstallWithoutInfraChartAppValuesApplyToTheSingleRelease(t *testing.T) {
+	clearTenantEnv(t)
+
+	s := stubTheRunner(t)
+
+	_, err := runCLI(t, "install", "-n", "emp-jdoe", "-r", "myapp", "--chart", "app.tgz",
+		"-f", "shared.yaml", "--set", "shared=1", "--app-values", "app.yaml", "--app-set", "app=1")
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"--values shared.yaml", "--values app.yaml", "--set shared=1", "--set app=1"},
+		releaseValueArgs(t, s, "myapp"))
+}
+
+func TestInstallWithoutPerReleaseFlagsIsUnchanged(t *testing.T) {
+	clearTenantEnv(t)
+
+	s := stubTheRunner(t)
+
+	_, err := runCLI(t, "install", "-n", "emp-jdoe", "-r", "myapp",
+		"--chart", "app.tgz", "--infra-chart", "infra.tgz", "-f", "a.yaml", "-f", "b.yaml", "--set", "k=v")
+	require.NoError(t, err)
+
+	want := []string{"--values a.yaml", "--values b.yaml", "--set k=v"}
+	assert.Equal(t, want, releaseValueArgs(t, s, "myapp-infra"))
+	assert.Equal(t, want, releaseValueArgs(t, s, "myapp"))
+}
+
+func TestInstallInfraValuesWithoutInfraChartIsRefused(t *testing.T) {
+	clearTenantEnv(t)
+
+	for _, flag := range []string{"--infra-values", "--infra-set"} {
+		s := stubTheRunner(t)
+
+		_, err := runCLI(t, "install", "-n", "emp-jdoe", "-r", "myapp", "--chart", "app.tgz", flag, "x")
+		require.ErrorContains(t, err, flag+" needs --infra-chart")
+		assert.Empty(t, s.calls, "refused before helm runs")
+	}
+}
+
+// versionOf returns the --version of the helm install of one release, ""
+// when it carries none.
+func versionOf(t *testing.T, s *cliStubRunner, release string) string {
+	t.Helper()
+
+	for _, argv := range s.calls {
+		if len(argv) > 3 && argv[0] == "helm" && argv[1] == "upgrade" && argv[3] == release {
+			for i, a := range argv {
+				if a == "--version" && i+1 < len(argv) {
+					return argv[i+1]
+				}
+			}
+
+			return ""
+		}
+	}
+
+	t.Fatalf("no helm install of %s in %v", release, s.joined())
+
+	return ""
+}
+
+func TestInstallVersionPinsAppAndDefaultsInfra(t *testing.T) {
+	clearTenantEnv(t)
+
+	s := stubTheRunner(t)
+
+	_, err := runCLI(t, "install", "-n", "emp-jdoe", "-r", "myapp",
+		"--chart", "oci://charts.example/app", "--infra-chart", "oci://charts.example/infra",
+		"--db-chart", "oci://charts.example/db", "--db-version", "9.9.9", "--version", "1.2.3")
+	require.NoError(t, err)
+
+	assert.Equal(t, "1.2.3", versionOf(t, s, "myapp"))
+	assert.Equal(t, "1.2.3", versionOf(t, s, "myapp-infra"), "--infra-version defaults to --version")
+	assert.Equal(t, "9.9.9", versionOf(t, s, "myapp-db"), "--db-version is its own")
+}
+
+func TestInstallInfraVersionOverridesOnlyInfra(t *testing.T) {
+	clearTenantEnv(t)
+
+	s := stubTheRunner(t)
+
+	_, err := runCLI(t, "install", "-n", "emp-jdoe", "-r", "myapp",
+		"--chart", "oci://charts.example/app", "--infra-chart", "oci://charts.example/infra",
+		"--version", "1.2.3", "--infra-version", "0.9.0")
+	require.NoError(t, err)
+
+	assert.Equal(t, "1.2.3", versionOf(t, s, "myapp"))
+	assert.Equal(t, "0.9.0", versionOf(t, s, "myapp-infra"))
+}
+
+func TestInstallWithoutVersionsPassesNone(t *testing.T) {
+	clearTenantEnv(t)
+
+	s := stubTheRunner(t)
+
+	_, err := runCLI(t, "install", "-n", "emp-jdoe", "-r", "myapp", "--chart", "app.tgz", "--infra-chart", "infra.tgz")
+	require.NoError(t, err)
+
+	for _, call := range s.joined() {
+		assert.NotContains(t, call, "--version")
+	}
+}
+
+func TestInstallSingleReleaseVersion(t *testing.T) {
+	clearTenantEnv(t)
+
+	s := stubTheRunner(t)
+
+	_, err := runCLI(t, "install", "-n", "emp-jdoe", "-r", "myapp", "--chart", "oci://charts.example/app", "--version", "2.0.0")
+	require.NoError(t, err)
+
+	assert.Equal(t, "2.0.0", versionOf(t, s, "myapp"))
+}
+
+func TestInstallInfraVersionWithoutInfraChartIsRefused(t *testing.T) {
+	clearTenantEnv(t)
+
+	s := stubTheRunner(t)
+
+	_, err := runCLI(t, "install", "-n", "emp-jdoe", "-r", "myapp", "--chart", "app.tgz", "--infra-version", "1.0.0")
+	require.ErrorContains(t, err, "--infra-version needs --infra-chart")
+	assert.Empty(t, s.calls)
+}
+
+func writeAppYAML(t *testing.T, app string) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "gemaal.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("app: "+app+"\n"), 0o600))
+
+	return path
+}
+
+func TestAppKeyOfGemaalYAMLIsTheDefaultApp(t *testing.T) {
+	clearTenantEnv(t)
+	// A static email: the identity chain must not reach for aws or kubectl.
+	t.Setenv(identity.EnvEmail, "j.doe@example.com")
+	stubTheRunner(t)
+	t.Setenv("GEMAAL_APP", "")
+
+	out, err := runCLI(t, "whoami", "--config", writeAppYAML(t, "fromconfig"), "-n", "emp-jdoe")
+	require.NoError(t, err)
+	assert.Contains(t, out, "release:   fromconfig")
+}
+
+func TestAppPrecedenceFlagThenEnvThenConfig(t *testing.T) {
+	clearTenantEnv(t)
+	// A static email: the identity chain must not reach for aws or kubectl.
+	t.Setenv(identity.EnvEmail, "j.doe@example.com")
+	stubTheRunner(t)
+
+	cfg := writeAppYAML(t, "fromconfig")
+
+	t.Setenv("GEMAAL_APP", "fromenv")
+
+	out, err := runCLI(t, "whoami", "--config", cfg, "-n", "emp-jdoe")
+	require.NoError(t, err)
+	assert.Contains(t, out, "release:   fromenv", "GEMAAL_APP beats gemaal.yaml")
+
+	out, err = runCLI(t, "whoami", "--config", cfg, "-n", "emp-jdoe", "--app", "fromflag")
+	require.NoError(t, err)
+	assert.Contains(t, out, "release:   fromflag", "--app beats GEMAAL_APP and gemaal.yaml")
+}
+
+func TestAppKeyServesInstall(t *testing.T) {
+	clearTenantEnv(t)
+	t.Setenv("GEMAAL_APP", "")
+
+	s := stubTheRunner(t)
+
+	_, err := runCLI(t, "install", "--config", writeAppYAML(t, "fromconfig"), "-n", "emp-jdoe", "--chart", "app.tgz")
+	require.NoError(t, err)
+	require.Len(t, s.calls, 1)
+	assert.Contains(t, s.joined()[0], "--install fromconfig app.tgz")
+}
+
+func TestBadAppKeyIsRefused(t *testing.T) {
+	clearTenantEnv(t)
+	stubTheRunner(t)
+
+	_, err := runCLI(t, "whoami", "--config", writeAppYAML(t, "Bad_App"), "-n", "emp-jdoe")
+	require.ErrorContains(t, err, "app:")
+	require.ErrorContains(t, err, "Bad_App")
+}
+
+// timeoutsOf returns the --timeout of every helm call in the recording
+// whose verb is one of verbs, in order.
+func timeoutsOf(s *cliStubRunner, verbs ...string) []string {
+	var out []string
+
+	for _, argv := range s.calls {
+		if len(argv) < 2 || argv[0] != "helm" || !slices.Contains(verbs, argv[1]) {
+			continue
+		}
+
+		got := "(none)"
+
+		for i, a := range argv {
+			if a == "--timeout" && i+1 < len(argv) {
+				got = argv[i+1]
+			}
+		}
+
+		out = append(out, got)
+	}
+
+	return out
+}
+
+func TestInstallWithoutTimeoutKeepsTheDefault(t *testing.T) {
+	clearTenantEnv(t)
+	t.Setenv("GEMAAL_TIMEOUT", "")
+
+	s := stubTheRunner(t)
+
+	_, err := runCLI(t, "install", "-n", "emp-jdoe", "-r", "myapp",
+		"--chart", "app.tgz", "--infra-chart", "infra.tgz", "--db-chart", "db.tgz")
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"10m0s", "10m0s", "10m0s"}, timeoutsOf(s, "upgrade"))
+}
+
+func TestInstallTimeoutReachesEveryRelease(t *testing.T) {
+	clearTenantEnv(t)
+
+	s := stubTheRunner(t)
+
+	_, err := runCLI(t, "install", "-n", "emp-jdoe", "-r", "myapp",
+		"--chart", "app.tgz", "--infra-chart", "infra.tgz", "--db-chart", "db.tgz", "--timeout", "15m")
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"15m0s", "15m0s", "15m0s"}, timeoutsOf(s, "upgrade"), "db, infra and app")
+}
+
+func TestInstallTimeoutFromTheEnvironmentAndFlagWins(t *testing.T) {
+	clearTenantEnv(t)
+	t.Setenv("GEMAAL_TIMEOUT", "20m")
+
+	s := stubTheRunner(t)
+
+	_, err := runCLI(t, "install", "-n", "emp-jdoe", "-r", "myapp", "--chart", "app.tgz")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"20m0s"}, timeoutsOf(s, "upgrade"), "GEMAAL_TIMEOUT sets it")
+
+	s = stubTheRunner(t)
+
+	_, err = runCLI(t, "install", "-n", "emp-jdoe", "-r", "myapp", "--chart", "app.tgz", "--timeout", "3m")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"3m0s"}, timeoutsOf(s, "upgrade"), "--timeout beats the environment")
+}
+
+func TestTimeoutZeroKeepsTheDefault(t *testing.T) {
+	clearTenantEnv(t)
+
+	s := stubTheRunner(t)
+
+	_, err := runCLI(t, "install", "-n", "emp-jdoe", "-r", "myapp", "--chart", "app.tgz", "--timeout", "0")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"10m0s"}, timeoutsOf(s, "upgrade"))
+}
+
+func TestNegativeTimeoutIsRefusedBeforeAnyHelmCall(t *testing.T) {
+	clearTenantEnv(t)
+
+	for _, args := range [][]string{
+		{"install", "-n", "emp-jdoe", "-r", "myapp", "--chart", "app.tgz"},
+		{"install", "-n", "emp-jdoe", "-r", "myapp", "--chart", "app.tgz", "--infra-chart", "infra.tgz"},
+		{"uninstall", "-n", "emp-jdoe", "-r", "myapp"},
+		{"decommission", "-n", "emp-jdoe", "-r", "myapp"},
+	} {
+		s := stubTheRunner(t)
+
+		_, err := runCLI(t, append(args, "--timeout=-1m")...)
+		require.ErrorContains(t, err, "--timeout", args[0])
+		require.ErrorContains(t, err, "negative", args[0])
+		assert.Empty(t, s.calls, "%s: refused before any helm or kubectl call", args[0])
+	}
+}
+
+func TestUninstallTimeoutReachesEveryRelease(t *testing.T) {
+	clearTenantEnv(t)
+
+	s := stubTheRunner(t)
+
+	_, err := runCLI(t, "uninstall", "-n", "emp-jdoe", "-r", "myapp", "--timeout", "7m")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"7m0s", "7m0s", "7m0s"}, timeoutsOf(s, "uninstall"))
 }

@@ -186,6 +186,16 @@ func Validate(name string) error {
 	return err
 }
 
+// ValidateComponent reports whether name is an app or component name: a
+// lowercase RFC 1123 label that starts with a letter.
+func ValidateComponent(name string) error {
+	if !componentShape.MatchString(name) {
+		return fmt.Errorf("%q is not a valid name (lowercase alphanumerics and -, starting with a letter, ending alphanumeric)", name)
+	}
+
+	return nil
+}
+
 // TierForLane derives the tier from a lane name by its prefix: emp- →
 // employee, ci- → ci, anything else (the empty string included) →
 // unknown. It does not validate: it is the cheap form for a name that

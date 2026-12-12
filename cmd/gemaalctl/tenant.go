@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/urfave/cli/v3"
@@ -58,7 +59,7 @@ func tenantFlags() []cli.Flag {
 		},
 		&cli.StringFlag{
 			Name:    "app",
-			Usage:   "application name: the release of a standing employee install",
+			Usage:   "application name: the release of a standing employee install (default: env GEMAAL_APP, then app in gemaal.yaml)",
 			Sources: cli.EnvVars("GEMAAL_APP"),
 		},
 		&cli.StringFlag{
@@ -88,6 +89,28 @@ func tenantFlags() []cli.Flag {
 	}
 }
 
+// timeoutFlag bounds each helm --wait of the command (install, upgrade and
+// uninstall alike): one value for every release of the ring.
+func timeoutFlag() cli.Flag {
+	return &cli.DurationFlag{
+		Name: "timeout",
+		Usage: "bound each helm --wait (every release: db, infra, app), a Go duration like 15m " +
+			"(default: 10m; env GEMAAL_TIMEOUT)",
+		Sources: cli.EnvVars("GEMAAL_TIMEOUT"),
+	}
+}
+
+// helmTimeout reads --timeout: zero (unset) keeps harness.DefaultHelmTimeout,
+// a negative value is refused.
+func helmTimeout(cmd *cli.Command) (time.Duration, error) {
+	d := cmd.Duration("timeout")
+	if d < 0 {
+		return 0, fmt.Errorf("--timeout %s: must not be negative", d)
+	}
+
+	return d, nil
+}
+
 // tenantOptions builds the resolution input shared by the tenant
 // commands: flags (which already carry their GEMAAL_* env sources) over
 // gemaal.yaml. No identity map in the config is fine — the resolver
@@ -114,7 +137,7 @@ func tenantOptions(cmd *cli.Command) (harness.Options, *gemaalcfg.Config, error)
 		Kubeconfig:        cmd.String("kubeconfig"),
 		Namespace:         cmd.String("namespace"),
 		Release:           cmd.String("release"),
-		App:               cmd.String("app"),
+		App:               appName(cmd, cfg),
 		PersonalNamespace: cmd.String("personal-namespace"),
 		Lanes:             lanes,
 		Lane:              cmd.String("lane"),
@@ -122,6 +145,16 @@ func tenantOptions(cmd *cli.Command) (harness.Options, *gemaalcfg.Config, error)
 		Config:            cfg,
 		IdentityRunner:    newRunner(),
 	}, cfg, nil
+}
+
+// appName is the application name: --app, else GEMAAL_APP (both are the
+// flag's value), else the app key of gemaal.yaml.
+func appName(cmd *cli.Command, cfg *gemaalcfg.Config) string {
+	if app := cmd.String("app"); app != "" {
+		return app
+	}
+
+	return cfg.App
 }
 
 func whoamiCommand() *cli.Command {
@@ -255,12 +288,21 @@ func installCommand() *cli.Command {
 			},
 			&cli.StringSliceFlag{
 				Name:  "db-set",
-				Usage: "passed to helm --set for the <release>-db release only",
+				Usage: "passed to helm --set for the <release>-db release only; placeholders as for --set",
 			},
 			&cli.StringFlag{
 				Name:  "db-version",
 				Usage: "chart version of --db-chart (required for an OCI reference)",
 			},
+			&cli.StringFlag{
+				Name:  "version",
+				Usage: "chart version of --chart (required for an OCI reference); also the default for --infra-version",
+			},
+			&cli.StringFlag{
+				Name:  "infra-version",
+				Usage: "chart version of --infra-chart (default: --version; needs --infra-chart)",
+			},
+			timeoutFlag(),
 			&cli.StringFlag{
 				Name:  "ttl",
 				Usage: "ledger ttl label, a Go duration like 24h (unset: the namespace tier's default applies)",
@@ -276,11 +318,28 @@ func installCommand() *cli.Command {
 			&cli.StringSliceFlag{
 				Name:    "values",
 				Aliases: []string{"f"},
-				Usage:   "passed to helm --values, after the gemaal.yaml cluster values (later wins)",
+				Usage:   "passed to helm --values for BOTH the infra and the app release, after the gemaal.yaml cluster values (later wins)",
 			},
 			&cli.StringSliceFlag{
-				Name:  "set",
-				Usage: "passed through to helm --set",
+				Name: "set",
+				Usage: "passed through to helm --set for BOTH the infra and the app release; " +
+					"{lane}, {release} and {namespace} in the value expand to the resolved tenant (any other brace is left as it is)",
+			},
+			&cli.StringSliceFlag{
+				Name:  "infra-values",
+				Usage: "passed to helm --values for the <release>-infra release only, after the shared --values (needs --infra-chart)",
+			},
+			&cli.StringSliceFlag{
+				Name:  "infra-set",
+				Usage: "passed to helm --set for the <release>-infra release only, after the shared --set (needs --infra-chart); placeholders as for --set",
+			},
+			&cli.StringSliceFlag{
+				Name:  "app-values",
+				Usage: "passed to helm --values for the <release> (application) release only, after the shared --values",
+			},
+			&cli.StringSliceFlag{
+				Name:  "app-set",
+				Usage: "passed to helm --set for the <release> (application) release only, after the shared --set; placeholders as for --set",
 			},
 			&cli.BoolFlag{
 				Name:  "build",
@@ -293,12 +352,22 @@ func installCommand() *cli.Command {
 			},
 		),
 		Action: func(ctx context.Context, cmd *cli.Command) error {
+			if err := checkInstallFlags(cmd); err != nil {
+				return err
+			}
+
 			opts, cfg, err := tenantOptions(cmd)
 			if err != nil {
 				return err
 			}
 
 			tenant, err := harness.Resolve(ctx, opts)
+			if err != nil {
+				return err
+			}
+
+			// Before the build hook and before helm: a bad placeholder costs nothing.
+			sets, err := expandInstallSets(cmd, tenant)
 			if err != nil {
 				return err
 			}
@@ -332,29 +401,42 @@ func installCommand() *cli.Command {
 				values = append([]string{path}, values...)
 			}
 
-			cluster := &harness.Cluster{Kubecontext: opts.Kubecontext, Kubeconfig: opts.Kubeconfig, Runner: runner}
+			timeout, err := helmTimeout(cmd)
+			if err != nil {
+				return err
+			}
+
+			cluster := &harness.Cluster{Kubecontext: opts.Kubecontext, Kubeconfig: opts.Kubeconfig, Runner: runner, HelmTimeout: timeout}
 
 			infra, db := cmd.String("infra-chart"), cmd.String("db-chart")
 
 			if infra != "" || db != "" {
 				err = cluster.InstallPair(ctx, tenant, harness.Pair{
-					InfraChart:    infra,
-					AppChart:      cmd.String("chart"),
-					ValuesFiles:   values,
-					Set:           cmd.StringSlice("set"),
-					DBChart:       db,
-					DBValuesFiles: cmd.StringSlice("db-values"),
-					DBSet:         cmd.StringSlice("db-set"),
-					DBVersion:     cmd.String("db-version"),
-					Labels:        labels,
+					InfraChart:       infra,
+					AppChart:         cmd.String("chart"),
+					ValuesFiles:      values,
+					Set:              sets.shared,
+					InfraValuesFiles: cmd.StringSlice("infra-values"),
+					InfraSet:         sets.infra,
+					AppValuesFiles:   cmd.StringSlice("app-values"),
+					AppSet:           sets.app,
+					Version:          cmd.String("version"),
+					InfraVersion:     cmd.String("infra-version"),
+					DBChart:          db,
+					DBValuesFiles:    cmd.StringSlice("db-values"),
+					DBSet:            sets.db,
+					DBVersion:        cmd.String("db-version"),
+					Labels:           labels,
 				})
 			} else {
+				// One release: --app-values/--app-set are its own, after the shared.
 				err = cluster.Install(ctx, tenant.Namespace, harness.Install{
 					Lane:        tenant.Lane,
 					Release:     tenant.Release,
 					Chart:       cmd.String("chart"),
-					ValuesFiles: values,
-					Set:         cmd.StringSlice("set"),
+					ValuesFiles: slices.Concat(values, cmd.StringSlice("app-values")),
+					Set:         slices.Concat(sets.shared, sets.app),
+					Version:     cmd.String("version"),
 					Labels:      labels,
 				})
 			}
@@ -368,6 +450,31 @@ func installCommand() *cli.Command {
 			return nil
 		},
 	}
+}
+
+// checkInstallFlags refuses a negative --timeout and flag combinations that cannot mean anything,
+// before any helm call or lane removal: --infra-values and --infra-set
+// address the <release>-infra release, which only exists with --infra-chart.
+func checkInstallFlags(cmd *cli.Command) error {
+	if _, err := helmTimeout(cmd); err != nil {
+		return err
+	}
+
+	if cmd.String("infra-chart") != "" {
+		return nil
+	}
+
+	for _, name := range []string{"infra-values", "infra-set"} {
+		if len(cmd.StringSlice(name)) > 0 {
+			return fmt.Errorf("--%s needs --infra-chart: there is no <release>-infra release to pass it to", name)
+		}
+	}
+
+	if cmd.String("infra-version") != "" {
+		return errors.New("--infra-version needs --infra-chart: there is no <release>-infra release to pin")
+	}
+
+	return nil
 }
 
 // installLabels assembles the ledger stamp from the flags, deriving the
@@ -409,7 +516,7 @@ func runBuildHook(
 ) error {
 	project := cmd.String("project")
 	if project == "" {
-		project = cmd.String("app")
+		project = appName(cmd, cfg)
 	}
 
 	hook := cfg.BuildHook(project)
@@ -437,6 +544,7 @@ func decommissionCommand() *cli.Command {
 		Usage: "uninstall the resolved tenant's ring NOW — the explicit end-of-life call; " +
 			"refuses while a suite's claim Lease is live, overrides the tenant's own keep-until",
 		Flags: append(tenantFlags(),
+			timeoutFlag(),
 			&cli.BoolFlag{Name: "dry-run", Usage: "report the claim state and what would be uninstalled, touching nothing"},
 		),
 		Action: func(ctx context.Context, cmd *cli.Command) error {
@@ -450,7 +558,12 @@ func decommissionCommand() *cli.Command {
 				return err
 			}
 
-			cluster := &harness.Cluster{Kubecontext: opts.Kubecontext, Kubeconfig: opts.Kubeconfig, Runner: newRunner()}
+			timeout, err := helmTimeout(cmd)
+			if err != nil {
+				return err
+			}
+
+			cluster := &harness.Cluster{Kubecontext: opts.Kubecontext, Kubeconfig: opts.Kubeconfig, Runner: newRunner(), HelmTimeout: timeout}
 
 			if holder, live := cluster.ClaimedBy(ctx, tenant); live {
 				return fmt.Errorf(
@@ -482,7 +595,7 @@ func uninstallCommand() *cli.Command {
 		Usage: "uninstall the resolved tenant's ring — <release> first, then <release>-infra, then <release>-db; " +
 			"in lane mode, the lane's releases in the resolved namespace — every application release, then every -infra, then every -db; " +
 			"releases that are not there are skipped, and a failure stops the later members",
-		Flags: tenantFlags(),
+		Flags: append(tenantFlags(), timeoutFlag()),
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			opts, _, err := tenantOptions(cmd)
 			if err != nil {
@@ -494,7 +607,12 @@ func uninstallCommand() *cli.Command {
 				return err
 			}
 
-			cluster := &harness.Cluster{Kubecontext: opts.Kubecontext, Kubeconfig: opts.Kubeconfig, Runner: newRunner()}
+			timeout, err := helmTimeout(cmd)
+			if err != nil {
+				return err
+			}
+
+			cluster := &harness.Cluster{Kubecontext: opts.Kubecontext, Kubeconfig: opts.Kubeconfig, Runner: newRunner(), HelmTimeout: timeout}
 
 			if opts.LanesEnabled() {
 				return removeLane(ctx, cmd.Root().Writer, cluster, tenant, "uninstalled")

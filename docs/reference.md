@@ -10,8 +10,8 @@ and those disagree, the source is right.
 |---|---|
 | `version` | build version |
 | `whoami` | the identity evidence chain and the tenant it resolves to |
-| `install` | client-side `helm upgrade --install` of the ring pair, ledger labels stamped (`--chart`, `--infra-chart`, `--ttl`, `--keep-until`) |
-| `up` | `install` for a lane, install-or-reuse: a slept lane is woken first, a running one upgraded in place; `--fresh` uninstalls the lane's releases first (every application release, then every `-infra`, then every `-db`, found in the resolved namespace by the lane grammar; a release the grammar does not attribute to the lane is kept and listed as "not attributed, kept"; no claim check, unlike `decommission`) and installs from empty, for a CI lane; takes every `install` flag; needs lane mode |
+| `install` | client-side `helm upgrade --install` of the ring pair, ledger labels stamped (`--chart`, `--infra-chart`, `--ttl`, `--keep-until`). Values: `--values`/`-f` and `--set` reach BOTH the `<release>-infra` and the `<release>` release; `--infra-values`/`--infra-set` reach only `<release>-infra` (they need `--infra-chart`), `--app-values`/`--app-set` only `<release>` (with no `--infra-chart` they apply to the single release); `--db-values`/`--db-set` reach only `<release>-db`. `--version` pins the application chart (helm `--version`, required for an OCI reference) and `--infra-version` the infra chart's, defaulting to `--version`; `--db-version` is the database chart's own. In the VALUE of every `--set`, `--infra-set`, `--app-set` and `--db-set` entry (after the first `=`; never the key, never a values file) exactly three tokens expand: `{lane}` to the resolved lane (`emp-abcde`, `ci-42`; an error outside lane mode, naming the flag), `{release}` to the resolved application release (`<app>-<lane>`, the base `-infra` and `-db` hang off; `{release}-infra-pg` fits Kubernetes' 63 characters for any release the lane grammar admits) and `{namespace}` to the resolved namespace. Every other brace passes as helm reads it, so helm list literals such as `--set a={DER}` and `--set a={a,b}` work unchanged (`--set n={release}-pg,{a,b}` expands only `{release}`); `{cluster}` is not a placeholder and passes through literally. A token that is not one of the three, or is cut short (an unterminated `{lane`, `a{lane-b`), is not a placeholder and passes byte for byte, as does a value with none of them. Each release's helm arguments are, in order, the gemaal.yaml cluster values file, the shared `--values`, the release's own `--values`, then the shared `--set`, then the release's own `--set` (later wins, as in helm) |
+| `up` | `install` for a lane, install-or-reuse: a slept lane is woken first, a running one upgraded in place; `--fresh` uninstalls the lane's releases first (every application release, then every `-infra`, then every `-db`, found in the resolved namespace by the lane grammar; a release the grammar does not attribute to the lane is kept and listed as "not attributed, kept"; no claim check, unlike `decommission`) and installs from empty, for a CI lane; takes every `install` flag, the per-release values flags included (a flag mistake is refused before `--fresh` removes anything); needs lane mode |
 | `status` | the lane's state (`awake`, `asleep`, `held`, `absent`; kubectl get only), and from the service's ListTenants (`--server`, `GEMAAL_SERVER`, or `server` in gemaal.yaml) each tenant's age (sleep-aware), TTL and what is left, hold-until and a pending teardown; needs lane mode |
 | `url` | `https://<lane>.<installs domain>`: the domain from `--installs-domain` / `GEMAAL_INSTALLS_DOMAIN` / `installsDomain`, else the roles the installation publishes in ConfigMap `gemaal-lanes` of the test namespace (`--role`, `--all`); no ConfigMap and no domain is an error, never a guessed host; needs lane mode |
 | `open` | open the lane in a browser: a proxy on `127.0.0.1` (random port, or `--port`) forwards every request to `https://<lane host>` with the gate token as `Bearer <token>` in the gate's header (the `gate.header` of the installation's `gemaal-lanes` file, `Authorization` when it names none; an installation may publish a dedicated one such as `X-Gate-Authorization`). The token comes from `--token-command` (no shell; `{audience}` is the gate's audience; run again shortly before the JWT expires), `--token-stdin` (first line) or `GEMAAL_GATE_TOKEN`, and is kept in memory only: never a file, URL, query string, argument, log or error. The proxy refuses requests whose Host is not its own, replaces a dedicated gate header the page sends (when the gate header is `Authorization` a request carrying its own is refused with a 400 and a stderr line, because the gate token takes that header), checks the token's `iss` (`https://<gate.issuer>`) and `aud` (`gate.audience`) client-side without verifying it, and rewrites `Origin`, `Referer`, `Location` and cookie `Domain` between the lane host and the loopback address. A role the gate lets through without a token (`anonymous_roles`) is opened directly, with no proxy. Runs until interrupted; `--no-browser` prints the address only; `--role`, `--path`, `--installs-domain` as for `url`; needs lane mode |
@@ -32,6 +32,21 @@ The tenant is *resolved* — from the identity evidence chain — never passed
 in, so `up` takes no `--project` or `--suffix`. There is no `hold` verb:
 to keep an awake lane longer use `extend`; `sleep --hold` and `wake --hold`
 cover the idle switch.
+
+`--timeout` (a Go duration, env `GEMAAL_TIMEOUT`) bounds each helm `--wait` of
+`install`, `up`, `uninstall` and `decommission`: one value for every release
+(db, infra, app) and for the removal of `up --fresh`. Unset or `0` keeps the
+10m default; a negative value is refused before any helm call.
+
+### Cluster values and strict schemas
+
+`clusters.<kubecontext>.values` in gemaal.yaml is opaque: `install` and `up`
+hand it to helm as the top-level key `gemaal`, so it reaches the infra and
+app releases as `.Values.gemaal` (the database release does not get it: it
+takes only the `--db-*` values). A chart whose values schema
+sets `additionalProperties: false` at the top level refuses a key it does not
+declare. For such a product either leave `values` empty, or allow a `gemaal`
+key in the chart's schema.
 
 ## The `GEMAAL_TEST_*` contract
 
@@ -56,6 +71,11 @@ Each rung explicit, first hit wins.
 **Release**
 `Options.Release` → `GEMAAL_RELEASE` → CI (`r{run}-a{attempt}`) →
 `Options.App`
+
+**App** (`gemaalctl`)
+`--app` → `GEMAAL_APP` → `app` in gemaal.yaml. The gemaal.yaml value follows
+the grammar of an app name (a lowercase RFC 1123 label starting with a
+letter) and is refused at load time when it does not.
 
 **Lane mode** (opt-in: `lanes: true` in gemaal.yaml, `GEMAAL_LANES=true`,
 `--lanes`, `Options.Lanes`; `--lanes=false` or `GEMAAL_LANES=false`

@@ -3,6 +3,41 @@
 One heading per release; full detail lives in the [release
 notes](https://github.com/truvity/gemaal/releases) and the git history.
 
+## Unreleased
+
+**Added:**
+
+- **Per-release values for `gemaalctl install` and `up`:** `--infra-values` and
+  `--infra-set` reach only the `<release>-infra` release, `--app-values` and
+  `--app-set` only the application release. `--values`/`-f` and `--set` stay
+  shared (both releases) and `--db-values`/`--db-set` stay database-only, so
+  existing invocations are unchanged. Each release gets the gemaal.yaml cluster
+  values, the shared `--values`, its own `--values`, the shared `--set`, then
+  its own `--set`. `--infra-values`/`--infra-set` without `--infra-chart` are
+  refused, naming the flag. For charts whose infra schema refuses the app's
+  keys, or where one key means different things in the two charts.
+- **`--version` and `--infra-version` for `gemaalctl install` and `up`:**
+  `--version` sets the application chart's version (helm `--version`, needed
+  for an OCI chart reference) and `--infra-version` the infra chart's,
+  defaulting to `--version` since one product usually versions both together.
+  `--db-version` is unchanged. With neither set, helm gets no `--version`.
+- **`app:` key in gemaal.yaml:** the default for `--app` when neither the flag
+  nor `GEMAAL_APP` is set (precedence: `--app`, `GEMAAL_APP`, then gemaal.yaml).
+  It is checked with the same name grammar as `--app` when the file loads.
+- **`{lane}`, `{release}` and `{namespace}` in `--set` values** of
+  `gemaalctl install` and `up` (`--set`, `--infra-set`, `--app-set`,
+  `--db-set`): exactly these three tokens expand, in the value only (after the
+  first `=`), to the resolved lane, application release (`<app>-<lane>`) and
+  namespace. Every other brace passes as helm reads it, so helm list literals
+  such as `--set a={DER}` and `--set a={a,b}` work unchanged, and `{cluster}`
+  is not a placeholder. `{lane}` outside lane mode is an error naming the
+  flag. Values files are not touched.
+- **`--timeout` for `gemaalctl install`, `up`, `uninstall` and `decommission`**
+  (a Go duration, env `GEMAAL_TIMEOUT`): bounds each helm `--wait`, one value
+  for every release of the ring and for the removal of `up --fresh`. Unset or
+  `0` keeps the 10m default, so the helm arguments are unchanged; a negative
+  value is refused before any helm call.
+
 ## v0.30.0
 
 **Added:**

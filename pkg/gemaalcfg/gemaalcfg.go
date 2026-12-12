@@ -43,6 +43,12 @@ var slugShape = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 
 // Config is the gemaal.yaml schema (v0 — may change until v0.1.0).
 type Config struct {
+	// App is the default application name, used when neither --app nor
+	// GEMAAL_APP is set: the release of a standing employee install, and the
+	// <app> of <app>-<lane> in lane mode. It follows the same grammar as
+	// --app (a lowercase RFC 1123 label starting with a letter).
+	App string `yaml:"app"`
+
 	// PersonalNamespace is the template a standing install's namespace is
 	// rendered from with the identity slug, e.g. "emp-{slug}".
 	// DefaultPersonalNamespace when empty.
@@ -186,6 +192,12 @@ func Parse(raw []byte) (*Config, error) {
 }
 
 func (c *Config) validate() error {
+	if c.App != "" {
+		if err := lane.ValidateComponent(c.App); err != nil {
+			return fmt.Errorf("app: %w", err)
+		}
+	}
+
 	if c.PersonalNamespace != "" && !strings.Contains(c.PersonalNamespace, slugPlaceholder) {
 		return fmt.Errorf("personalNamespace %q must contain %s", c.PersonalNamespace, slugPlaceholder)
 	}
