@@ -115,6 +115,16 @@ func TestParseValidation(t *testing.T) {
 			wantErr: "personalNamespac",
 		},
 		{
+			name:    "installs domain with a scheme",
+			yaml:    "installsDomain: https://shop.example.com",
+			wantErr: "installsDomain",
+		},
+		{
+			name:    "installs domain that is a wildcard",
+			yaml:    "installsDomain: '*.shop.example.com'",
+			wantErr: "not a plain lowercase DNS name",
+		},
+		{
 			name:    "test namespace that is not a -test one",
 			yaml:    "testNamespace: acme-shop-customer",
 			wantErr: `must end in "-test"`,
@@ -247,4 +257,14 @@ func TestEmailSlugsFileValidated(t *testing.T) {
 	_, err = cfg.EmailSlugs()
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "RFC1123")
+}
+
+func TestParseInstallsDomain(t *testing.T) {
+	cfg, err := Parse([]byte("installsDomain: shop.example.com"))
+	require.NoError(t, err)
+	assert.Equal(t, "shop.example.com", cfg.InstallsDomain)
+
+	cfg, err = Parse([]byte("lanes: true"))
+	require.NoError(t, err)
+	assert.Empty(t, cfg.InstallsDomain)
 }

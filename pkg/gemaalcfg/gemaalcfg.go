@@ -64,6 +64,15 @@ type Config struct {
 	// GEMAAL_TEST_NAMESPACE.
 	TestNamespace string `yaml:"testNamespace"`
 
+	// InstallsDomain is the domain a lane's host sits under: a lane is
+	// served at <lane>.<installsDomain>, e.g. "shop.example.com". It is
+	// the host `gemaalctl url` and `open` use for the product's own
+	// application (role "app"). Unset, they read the ConfigMap the
+	// installation publishes in its test namespace instead (several roles,
+	// and the gate). Overridable by --installs-domain and
+	// GEMAAL_INSTALLS_DOMAIN.
+	InstallsDomain string `yaml:"installsDomain"`
+
 	// Names are the product's own derived names, bounded like the
 	// built-in ones (release, Cluster, grants Job, ...): each entry is a
 	// pattern over {app}, {component}, {lane}, {release}, {infraRelease},
@@ -184,6 +193,12 @@ func (c *Config) validate() error {
 	if c.TestNamespace != "" {
 		if err := validTestNamespace(c.TestNamespace); err != nil {
 			return err
+		}
+	}
+
+	if c.InstallsDomain != "" {
+		if err := lane.ValidateInstallsDomain(c.InstallsDomain); err != nil {
+			return fmt.Errorf("installsDomain: %w", err)
 		}
 	}
 

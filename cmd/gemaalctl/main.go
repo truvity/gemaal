@@ -2,6 +2,9 @@
 //
 //   - sleep / wake: an employee lane's idle switch — workloads to zero and
 //     CloudNativePG hibernation, then back (see pkg/harness/sleep.go).
+//   - up / status / url: a lane's front door — install-or-reuse (or from
+//     empty with --fresh), the state and TTL left, and where it is served
+//     (see lanecmds.go).
 //   - whoami / install / uninstall: tenant resolution (identity evidence
 //     chain → email → slug → personal namespace; see pkg/identity and
 //     pkg/harness) and client-side helm installs stamped with the gemaal
@@ -105,6 +108,9 @@ func newCommand() *cli.Command {
 			},
 			whoamiCommand(),
 			installCommand(),
+			upCommand(),
+			statusCommand(),
+			urlCommand(),
 			uninstallCommand(),
 			decommissionCommand(),
 			sleepCommand(),

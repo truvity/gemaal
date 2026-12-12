@@ -22,6 +22,13 @@ personalNamespace: emp-{slug}
 # namespace then stays). GEMAAL_TEST_NAMESPACE overrides.
 #testNamespace: acme-shop-customer-test
 #
+# The domain a lane is served under: <lane>.<installsDomain>, e.g.
+# emp-jdoe.shop.example.com. `gemaalctl url` prints it. Unset, gemaalctl
+# reads the hosts the installation publishes in its test namespace
+# (ConfigMap gemaal-lanes) instead. --installs-domain and
+# GEMAAL_INSTALLS_DOMAIN override.
+#installsDomain: shop.example.com
+#
 # Product-specific names derived from a lane, bounded like the built-in
 # ones (release, Cluster, grants Job, ...). A pattern may use {app},
 # {component}, {lane}, {release}, {infraRelease}, {dbRelease}, {cluster};
