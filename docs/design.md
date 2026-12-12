@@ -332,6 +332,17 @@ tiers:
   and never deleted. `Hold` and `Decommission` still accept an install name
   (`<component>-<lane>`) as well as the lane; a hold takes the whole lane, a
   decommission by install name takes that install's own releases.
+  A release named exactly a bare lane (`emp-abcde`, `ci-123`) has no
+  component in front, so it is outside the grammar too, yet its name equals
+  that lane's tenant key. The two are kept apart: the bare release is its
+  own unattributed tenant (plan keep reason `unattributed`, never deleted,
+  not authorized by `Apply`), and the lane's releases are judged and deleted
+  as usual. Nothing fails closed here; the bare release simply stays, and it
+  is visible in the plan as `unattributed`. Authorization never takes a
+  release on the strength of the tenant key alone: it requires the release
+  to read as a member of that very lane, so an ambiguous key cannot reach
+  the wrong lane or the bare release. Rename or remove the bare release to
+  clear the report.
 - **A tenant's TTL is its lane's tier's.** `emp-<slug>` gets the
   `employee` tier's TTL, `ci-<run id>` the `ci` tier's. A `gemaal.io/ttl`
   label on the tenant still wins, as in every tier.
