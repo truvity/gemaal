@@ -57,11 +57,12 @@ func upCommand() *cli.Command {
 	return &cli.Command{
 		Name: "up",
 		Usage: "bring the lane up: install it, or reuse it (a slept lane is woken, a running one upgraded in place); " +
-			"--fresh removes the lane's tenant first and installs from empty (the form for a CI run)",
+			"--fresh removes the lane's releases first and installs from empty (the form for a CI run)",
 		Flags: append(inst.Flags, &cli.BoolFlag{
 			Name: "fresh",
-			Usage: "uninstall the resolved tenant's ring first (<release>, <release>-infra, <release>-db) " +
-				"and install from empty; it does not look at a suite's claim Lease (decommission does), so use it for a lane nobody else runs against",
+			Usage: "uninstall the lane's releases first (every application release, then every -infra, then every -db, " +
+				"in the resolved namespace) and install from empty; it does not look at a suite's claim Lease " +
+				"(decommission does), so use it for a lane nobody else runs against",
 		}),
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			opts, _, err := tenantOptions(cmd)
@@ -82,16 +83,40 @@ func upCommand() *cli.Command {
 
 				cluster := &harness.Cluster{Kubecontext: opts.Kubecontext, Kubeconfig: opts.Kubeconfig, Runner: newRunner()}
 
-				if err := cluster.UninstallPair(ctx, tenant); err != nil {
+				if err := removeLane(ctx, cmd.Root().Writer, cluster, tenant, "removed"); err != nil {
 					return err
 				}
 
-				say(cmd.Root().Writer, "removed %s (and its -infra and -db members, where present): installing from empty\n", tenant)
+				say(cmd.Root().Writer, "installing from empty\n")
 			}
 
 			return inst.Action(ctx, cmd)
 		},
 	}
+}
+
+// removeLane removes the lane's releases (UninstallLane) and says what went
+// and what was kept. verb is the past tense the output leads with.
+func removeLane(ctx context.Context, w io.Writer, cluster *harness.Cluster, tenant harness.Tenant, verb string) error {
+	report, err := cluster.UninstallLane(ctx, tenant.Namespace, tenant.Lane)
+
+	for _, release := range report.Removed {
+		say(w, "%s %s/%s\n", verb, tenant.Namespace, release)
+	}
+
+	for _, release := range report.NotAttributed {
+		say(w, "%s/%s: not attributed, kept\n", tenant.Namespace, release)
+	}
+
+	if err != nil {
+		return err
+	}
+
+	if len(report.Removed) == 0 {
+		say(w, "nothing of lane %s in namespace %s\n", tenant.Lane, tenant.Namespace)
+	}
+
+	return nil
 }
 
 func statusCommand() *cli.Command {

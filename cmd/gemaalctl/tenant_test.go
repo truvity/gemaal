@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -347,6 +348,55 @@ func TestUninstallRemovesTheRingInReverse(t *testing.T) {
 	for _, call := range s.joined() {
 		assert.Contains(t, call, "--ignore-not-found")
 	}
+}
+
+func TestUninstallInLaneModeRemovesTheWholeLane(t *testing.T) {
+	clearTenantEnv(t)
+	t.Setenv(identity.EnvEmail, "j.doe@example.com")
+
+	s := stubTheRunner(t)
+	s.on("kubectl get secrets -n acme-shop-customer-test", releaseSecretTable(
+		"atoom-emp-jdoe-db", "myapp-emp-jdoe-db", "myapp-emp-jdoe-infra", "myapp-emp-jdoe",
+		"myapp-emp-jane", "myapp-emp-jane-db", "us-emp-jdoe-atoom-db", "wallet"))
+
+	out, err := runCLI(t, "uninstall", "--config", writeLanesYAML(t, ""), "--app", "myapp")
+	require.NoError(t, err)
+
+	var removed []string
+
+	for _, c := range s.joined() {
+		if strings.HasPrefix(c, "helm uninstall") {
+			assert.Contains(t, c, "--namespace acme-shop-customer-test")
+			removed = append(removed, strings.Fields(c)[2])
+		}
+	}
+
+	assert.Equal(t, []string{"myapp-emp-jdoe", "myapp-emp-jdoe-infra", "atoom-emp-jdoe-db", "myapp-emp-jdoe-db"}, removed,
+		"apps, infra, then every database; another lane's and standing releases stay")
+	assert.Contains(t, out, "uninstalled acme-shop-customer-test/atoom-emp-jdoe-db")
+	assert.Contains(t, out, "acme-shop-customer-test/us-emp-jdoe-atoom-db: not attributed, kept")
+	assert.NotContains(t, out, "jane")
+}
+
+func TestUninstallInLaneModeStopsAtAFailureAndSaysSoWhenThereIsNothing(t *testing.T) {
+	clearTenantEnv(t)
+	t.Setenv(identity.EnvEmail, "j.doe@example.com")
+
+	s := stubTheRunner(t)
+	s.on("kubectl get secrets", releaseSecretTable("myapp-emp-jdoe", "myapp-emp-jdoe-infra", "myapp-emp-jdoe-db"))
+	s.failOn("helm uninstall myapp-emp-jdoe --namespace", errors.New("boom"))
+
+	_, err := runCLI(t, "uninstall", "--config", writeLanesYAML(t, ""), "--app", "myapp")
+	require.ErrorContains(t, err, "boom")
+	require.ErrorContains(t, err, "later releases kept: myapp-emp-jdoe-infra, myapp-emp-jdoe-db")
+
+	s = stubTheRunner(t)
+	s.on("kubectl get secrets", releaseSecretTable("wallet"))
+
+	out, err := runCLI(t, "uninstall", "--config", writeLanesYAML(t, ""), "--app", "myapp")
+	require.NoError(t, err)
+	assert.Contains(t, out, "nothing of lane emp-jdoe in namespace acme-shop-customer-test")
+	assert.Equal(t, -1, indexWith(s.joined(), "helm uninstall"))
 }
 
 func TestInstallRequiresAChart(t *testing.T) {
