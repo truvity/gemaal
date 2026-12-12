@@ -45,7 +45,9 @@ tiers:
   # the tier no TTL of its own; each tenant takes the TTL of the tier its
   # lane names — here 14h for an emp- lane and 24h for a ci- lane — so the
   # employee and ci tiers above must exist. A tenant with no lane in its
-  # name is reported as unattributed and never deleted. Off unless set;
+  # name is reported as unattributed and never deleted. All releases of one
+  # lane are one tenant (an extra database release must be named
+  # <slot>-<lane>-db to be part of it). Off unless set;
   # byLane and ttl together on one tier are refused.
   # test:
   #   byLane: true

@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+
+	"github.com/truvity/gemaal/pkg/lane"
 )
 
 // ErrOutOfReach is returned when an action addresses something outside
@@ -157,17 +159,58 @@ func gateOf(action Action) (gateKey, bool) {
 	}
 }
 
+// byLaneNamespace reports whether a namespace is a by-lane one in this
+// plan: its by-lane set, or the tier of one of its tenants.
+func (e *Engine) byLaneNamespace(namespace string, plan *Plan) bool {
+	if plan.byLane[namespace] {
+		return true
+	}
+
+	for i := range plan.Tenants {
+		if plan.Tenants[i].Tenant.Namespace == namespace && e.Config.TierByLane(plan.Tenants[i].Tier) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// releaseBelongs reports whether a helm release is a member of a tenant.
+// In a by-lane namespace the tenant is a lane and its members are the
+// releases of that lane's family (lane.FromRelease), so a release outside
+// the grammar belongs to no tenant that may be deleted. Elsewhere it is
+// the release's install.
+func (e *Engine) releaseBelongs(release string, tenant Tenant, plan *Plan) bool {
+	if e.byLaneNamespace(tenant.Namespace, plan) {
+		l, ok := lane.FromRelease(release)
+
+		return ok && l.Name == tenant.Release
+	}
+
+	return installOf(release) == tenant.Release
+}
+
 // authorizeByLane refuses the deletion of a tenant of a by-lane tier that
 // is nobody's lane, or whose lane has no TTL in the configuration,
-// whatever the plan says: such a tenant has no TTL to expire by.
+// whatever the plan says: such a tenant has no TTL to expire by. The
+// tenant of a by-lane tier is its lane, so the tenant's name must itself
+// be a valid lane.
 func (e *Engine) authorizeByLane(tenant Tenant, plan *Plan) error {
+	isLane := lane.Validate(tenant.Release) == nil
+
 	for i := range plan.Tenants {
 		st := &plan.Tenants[i]
 		if st.Tenant != tenant {
 			continue
 		}
 
-		if e.Config.TierByLane(st.Tier) && (!laneAttributed(tenant.Release) || st.NoTTL()) {
+		// An unattributed release that happens to be named like a lane
+		// is not that lane's tenant, whatever its key reads.
+		if isLane && st.Lane == "" && e.Config.TierByLane(st.Tier) {
+			continue
+		}
+
+		if e.Config.TierByLane(st.Tier) && (!isLane || st.NoTTL()) {
 			return fmt.Errorf("%w: tenant %s in by-lane tier %q has no lane TTL", ErrOutOfReach, tenant, st.Tier)
 		}
 	}
@@ -191,7 +234,7 @@ func (e *Engine) authorize(action Action, plan *Plan) error {
 			return fmt.Errorf("%w: release %q is not in %q", ErrOutOfReach, action.Item.ID, want)
 		}
 
-		if installOf(strings.TrimPrefix(action.Item.ID, want)) != action.Item.Tenant.Release {
+		if !e.releaseBelongs(strings.TrimPrefix(action.Item.ID, want), action.Item.Tenant, plan) {
 			return fmt.Errorf("%w: release %q does not belong to tenant %s", ErrOutOfReach, action.Item.ID, action.Item.Tenant)
 		}
 

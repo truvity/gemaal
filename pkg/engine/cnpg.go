@@ -60,6 +60,22 @@ func ephemeralTenant(release string) bool {
 	return ok
 }
 
+// liveTenantOfDB is the tenant whose liveness keeps an ephemeral database
+// release's objects. In a by-lane namespace it is the lane tenant: the
+// objects of any database release of a lane (the lane's own <component>-
+// <lane>-db or an extra <slot>-<lane>-db) are live while ANY release of
+// that lane exists, because the lane lives and dies as one. Elsewhere it
+// is the release's own install.
+func liveTenantOfDB(tenant Tenant, release string, plan *Plan) Tenant {
+	if plan.byLane[tenant.Namespace] {
+		if l, ok := lane.FromRelease(release); ok {
+			return Tenant{Namespace: tenant.Namespace, Release: l.Name}
+		}
+	}
+
+	return tenant
+}
+
 // cnpgResource is the kubectl resource of a CloudNativePG kind.
 func cnpgResource(kind Kind) (string, bool) {
 	switch kind {
@@ -157,7 +173,7 @@ func (e *Engine) classifyCNPG(at time.Time, grace time.Duration, obj CNPGObject,
 		plan.Keep = append(plan.Keep, Kept{Item: item, Reason: KeepDeleting})
 	case !e.tierSelected(obj.Namespace, plan):
 		plan.Keep = append(plan.Keep, Kept{Item: item, Reason: KeepOutOfReach})
-	case live[tenant]:
+	case live[liveTenantOfDB(tenant, obj.Release, plan)]:
 		plan.Keep = append(plan.Keep, Kept{Item: item, Reason: KeepReleaseLive})
 	case item.Age <= grace:
 		plan.Keep = append(plan.Keep, Kept{Item: item, Reason: KeepWithinGrace})

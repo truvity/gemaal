@@ -147,9 +147,19 @@ func (e *Engine) View(ctx context.Context) (*View, error) {
 }
 
 // Find returns the tenant state for one identity, when the view holds it.
+//
+// In a by-lane namespace the identity is the lane, but the name a harness
+// knows is its install (<component>-<lane>): Find resolves either, so a
+// hold or a decommission addressed by install name still finds its lane.
 func (v *View) Find(namespace, release string) (TenantState, bool) {
 	for i := range v.Tenants {
 		if v.Tenants[i].Tenant.Namespace == namespace && v.Tenants[i].Tenant.Release == release {
+			return v.Tenants[i], true
+		}
+	}
+
+	for i := range v.Tenants {
+		if v.Tenants[i].Tenant.Namespace == namespace && v.Tenants[i].hasInstall(release) {
 			return v.Tenants[i], true
 		}
 	}
@@ -190,16 +200,29 @@ func (e *Engine) namespaceTenants(ctx context.Context, ns Namespace) ([]TenantSt
 		byRelease[s.Release] = s
 	}
 
-	groups := map[string][]Release{}
+	// A by-lane namespace groups by LANE, so every release of one lane is
+	// one tenant. The lane flag keeps a lane's group apart from an
+	// unattributed release that happens to carry the lane's own name.
+	type groupKey struct {
+		tenant Tenant
+		lane   bool
+	}
+
+	byLane := e.Config.TierByLane(ns.Tier)
+	groups := map[groupKey][]Release{}
 
 	for _, rel := range releases {
-		install := installOf(rel.Name)
-		groups[install] = append(groups[install], rel)
+		key := groupKey{tenant: tenantFor(ns.Name, byLane, rel.Name)}
+		if byLane {
+			_, key.lane = lane.FromRelease(rel.Name)
+		}
+
+		groups[key] = append(groups[key], rel)
 	}
 
 	tenants := make([]TenantState, 0, len(groups))
 
-	for install, members := range groups {
+	for key, members := range groups {
 		// App, then infra, then db, deterministically.
 		sort.Slice(members, func(i, j int) bool {
 			if o1, o2 := ringOrder(members[i].Name), ringOrder(members[j].Name); o1 != o2 {
@@ -210,9 +233,13 @@ func (e *Engine) namespaceTenants(ctx context.Context, ns Namespace) ([]TenantSt
 		})
 
 		state := TenantState{
-			Tenant:   Tenant{Namespace: ns.Name, Release: install},
+			Tenant:   key.tenant,
 			Tier:     ns.Tier,
 			Releases: members,
+		}
+
+		if key.lane {
+			state.Lane = key.tenant.Release
 		}
 
 		for _, rel := range members {
@@ -232,12 +259,7 @@ func (e *Engine) namespaceTenants(ctx context.Context, ns Namespace) ([]TenantSt
 		e.mergeActivity(&state, byRelease)
 		e.mergeLedger(&state, byRelease)
 
-		// The claim Lease, read fail-OPEN: one kubectl get per tenant
-		// per tick — tenant counts are small, and batching would buy
-		// nothing but a second parsing path.
-		if lease, err := e.Kube.Lease(ctx, ns.Name, "gemaal-claim-"+install); err == nil {
-			state.Claim = lease
-		}
+		state.Claim = e.claimOf(ctx, &state)
 
 		// Effective TTL: the ledger's own when present, the tier default
 		// otherwise. The tier is configured — View only admits
@@ -271,6 +293,61 @@ func (e *Engine) namespaceTenants(ctx context.Context, ns Namespace) ([]TenantSt
 	return tenants, nil
 }
 
+// claimOf reads the harness claim Lease of a tenant, read fail-OPEN: one
+// kubectl get per install per tick — tenant counts are small, and
+// batching would buy nothing but a second parsing path.
+//
+// A claim Lease is per install name (gemaal-claim-<component>-<lane>), and
+// a lane tenant is several installs, so every install's Lease is read and
+// a live claim on ANY of them claims the lane: the first live one (in
+// install order) is returned, and when none is live the newest-renewed
+// one, so the plan can name who held the lane last. Outside a lane tenant
+// the install is the tenant and this is the one Lease it always was.
+func (e *Engine) claimOf(ctx context.Context, state *TenantState) Lease {
+	ns := state.Tenant.Namespace
+
+	if state.Lane == "" {
+		if lease, err := e.Kube.Lease(ctx, ns, "gemaal-claim-"+state.Tenant.Release); err == nil {
+			return lease
+		}
+
+		return Lease{}
+	}
+
+	var installs []string
+
+	seen := map[string]bool{}
+
+	for _, rel := range state.Releases {
+		if install := installOf(rel.Name); !seen[install] {
+			seen[install] = true
+
+			installs = append(installs, install)
+		}
+	}
+
+	sort.Strings(installs)
+
+	var best Lease
+
+	for _, install := range installs {
+		lease, err := e.Kube.Lease(ctx, ns, "gemaal-claim-"+install)
+		if err != nil {
+			continue
+		}
+
+		if (TenantState{Claim: lease}).ClaimLive(e.now()) {
+			return lease
+		}
+
+		if lease.RenewTime.After(best.RenewTime) {
+			best = lease
+		}
+	}
+
+	return best
+}
+
 // laneTierTTL resolves a by-lane tenant's TTL: the lane is read off the
 // release family (pkg/lane: <app>-<lane>, -infra, -db), its tier is the
 // lane's (emp- → employee, ci- → ci), and that tier's TTL is the
@@ -278,14 +355,18 @@ func (e *Engine) namespaceTenants(ctx context.Context, ns Namespace) ([]TenantSt
 // not configured, or is itself by-lane, is a LaneTierProblem. Neither
 // has a TTL and neither is ever deleted.
 func (e *Engine) laneTierTTL(state *TenantState) time.Duration {
-	_, l, ok := lane.SplitRelease(state.Tenant.Release)
-	if !ok {
+	if state.Lane == "" {
 		state.Unattributed = true
 
 		return 0
 	}
 
-	state.Lane = l.Name
+	l, err := lane.Parse(state.Lane)
+	if err != nil {
+		state.Unattributed = true
+
+		return 0
+	}
 
 	tier := l.Tier()
 
@@ -372,7 +453,12 @@ func (e *Engine) mergeLedger(state *TenantState, secrets map[string]ReleaseSecre
 		}
 	}
 
-	if raw := value(keepKey); raw != "" {
+	keepRaw := value(keepKey)
+	if state.Lane != "" {
+		keepRaw = e.latestKeepUntil(state, secrets, keepKey)
+	}
+
+	if raw := keepRaw; raw != "" {
 		keep, err := parseKeepUntil(raw)
 		if err != nil {
 			state.LedgerProblems = append(state.LedgerProblems,
@@ -384,6 +470,40 @@ func (e *Engine) mergeLedger(state *TenantState, secrets map[string]ReleaseSecre
 	}
 
 	state.Ledger.ExecutionID = value(execKey)
+}
+
+// latestKeepUntil is the keep-until a lane tenant is held by: the LATEST
+// of every member's. A hold on any release of the lane holds the lane, so
+// an older or expired stamp on the app must not shadow a live one on a
+// database. Each member's label is read on its own: one that does not
+// parse is a ledger problem (the lane is held, never deleted) and is
+// skipped for the maximum. It returns the raw label value, "" for none.
+func (e *Engine) latestKeepUntil(state *TenantState, secrets map[string]ReleaseSecret, keepKey string) string {
+	var (
+		best    time.Time
+		bestRaw string
+	)
+
+	for _, rel := range state.Releases {
+		raw := secrets[rel.Name].Labels[keepKey]
+		if raw == "" {
+			continue
+		}
+
+		keep, err := parseKeepUntil(raw)
+		if err != nil {
+			state.LedgerProblems = append(state.LedgerProblems,
+				fmt.Sprintf("keep-until label %q on release %s does not parse (want %s)", raw, rel.Name, KeepUntilLayout))
+
+			continue
+		}
+
+		if bestRaw == "" || keep.After(best) {
+			best, bestRaw = keep, raw
+		}
+	}
+
+	return bestRaw
 }
 
 // readSleepHold reads the sleep-hold marker off the Secret that supplied
@@ -451,7 +571,15 @@ func FormatKeepUntil(t time.Time) string {
 // StampKeepUntil writes the keep-until label onto every ring member's
 // newest release Secret — any member surviving alone still carries the
 // hold. A tenant with no releases cannot be stamped.
+//
+// A by-lane tenant is the whole lane: every release Secret of the lane's
+// family is stamped, the second database release included.
 func (e *Engine) StampKeepUntil(ctx context.Context, tenant Tenant, until time.Time) error {
+	byLane, err := e.namespaceByLane(ctx, tenant.Namespace)
+	if err != nil {
+		return err
+	}
+
 	secrets, err := e.Kube.ReleaseSecrets(ctx, tenant.Namespace)
 	if err != nil {
 		return fmt.Errorf("list release secrets in %s: %w", tenant.Namespace, err)
@@ -463,7 +591,7 @@ func (e *Engine) StampKeepUntil(ctx context.Context, tenant Tenant, until time.T
 	stamped := 0
 
 	for _, s := range secrets {
-		if installOf(s.Release) != tenant.Release {
+		if tenantFor(tenant.Namespace, byLane, s.Release) != tenant {
 			continue
 		}
 
@@ -486,4 +614,21 @@ func (e *Engine) StampKeepUntil(ctx context.Context, tenant Tenant, until time.T
 	)
 
 	return nil
+}
+
+// namespaceByLane reports whether a namespace is of a by-lane tier, read
+// off the live tier labels like the view does.
+func (e *Engine) namespaceByLane(ctx context.Context, namespace string) (bool, error) {
+	namespaces, err := e.Kube.ListTierNamespaces(ctx, e.Config.TierLabel, e.Config.TierValues())
+	if err != nil {
+		return false, fmt.Errorf("list tier namespaces: %w", err)
+	}
+
+	for _, ns := range namespaces {
+		if ns.Name == namespace {
+			return e.Config.TierByLane(ns.Tier), nil
+		}
+	}
+
+	return false, nil
 }
