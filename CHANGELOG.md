@@ -3,14 +3,14 @@
 One heading per release; full detail lives in the [release
 notes](https://github.com/truvity/gemaal/releases) and the git history.
 
-## Unreleased
+## v0.30.0
 
 **Added:**
 
 - **`gemaalctl up`, `status` and `url`** for lanes. `up` is `install` for a lane
   that may already be there (a slept lane is woken, a running one upgraded);
-  `up --fresh` uninstalls the resolved tenant's ring first and installs from
-  empty, the form for a CI run. `status` prints the lane's state (awake, asleep
+  `up --fresh` uninstalls the lane's releases first and installs from empty,
+  the form for a CI run. `status` prints the lane's state (awake, asleep
   or held) and, from the service's ListTenants, its age, TTL left and hold-until.
   `url` prints `https://<lane>.<installs domain>`, the domain from
   `--installs-domain`, `installsDomain` in gemaal.yaml, or the `gemaal-lanes`
@@ -21,6 +21,27 @@ notes](https://github.com/truvity/gemaal/releases) and the git history.
   host; the token comes from `--token-command`, `--token-stdin` or
   `GEMAAL_GATE_TOKEN` (its issuer and audience are checked against the installation's gate file) and stays in memory: never written to a file, a URL, a
   query string or a log. New package `pkg/gateproxy`.
+
+**Changed:**
+
+- **One tenant per lane in a by-lane tier.** In a tier with `byLane: true` the
+  tenant is the lane, not each release: every release the lane grammar
+  attributes to the lane (applications, `-infra`, and every `-db`, including a
+  second database release `<slot>-<lane>-db`) shares one age, TTL, hold and
+  claim, so no member expires while the lane is in use. A release named exactly
+  the bare lane is left unattributed and never deleted. Tiers without `byLane`
+  are unchanged.
+- **`uninstall` and `up --fresh` act on the whole lane** in lane mode: every
+  application release, then every `-infra`, then every `-db` last, stopping at
+  the first failure and naming what was kept. Releases the grammar does not
+  attribute to the lane are never touched. Outside lane mode `uninstall` keeps
+  the ring behaviour.
+
+**Known gap:**
+
+- `gemaalctl extend` and `checkout` still send no credentials, and the
+  service refuses both for an unauthenticated caller. Until they do, hold an
+  awake lane with `wake --hold` and an idle one with `sleep --hold`.
 
 ## v0.29.0
 
