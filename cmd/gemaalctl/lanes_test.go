@@ -49,6 +49,17 @@ func quietCluster(s *cliStubRunner) {
 	s.on("kubectl get secrets", "")
 }
 
+// releaseSecretTable is what `kubectl get secrets --show-labels
+// --no-headers` prints for the given helm releases.
+func releaseSecretTable(releases ...string) string {
+	var b strings.Builder
+	for _, r := range releases {
+		b.WriteString("sh.helm.release.v1." + r + ".v1 helm.sh/release.v1 1 5m name=" + r + ",owner=helm,version=1\n")
+	}
+
+	return b.String()
+}
+
 func TestWhoamiShowsTheLane(t *testing.T) {
 	clearTenantEnv(t)
 	t.Setenv(identity.EnvEmail, "j.doe@example.com")

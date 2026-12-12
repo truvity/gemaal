@@ -480,6 +480,7 @@ func uninstallCommand() *cli.Command {
 	return &cli.Command{
 		Name: "uninstall",
 		Usage: "uninstall the resolved tenant's ring — <release> first, then <release>-infra, then <release>-db; " +
+			"in lane mode, the lane's releases in the resolved namespace — every application release, then every -infra, then every -db; " +
 			"releases that are not there are skipped, and a failure stops the later members",
 		Flags: tenantFlags(),
 		Action: func(ctx context.Context, cmd *cli.Command) error {
@@ -494,6 +495,10 @@ func uninstallCommand() *cli.Command {
 			}
 
 			cluster := &harness.Cluster{Kubecontext: opts.Kubecontext, Kubeconfig: opts.Kubeconfig, Runner: newRunner()}
+
+			if opts.LanesEnabled() {
+				return removeLane(ctx, cmd.Root().Writer, cluster, tenant, "uninstalled")
+			}
 
 			if err := cluster.UninstallPair(ctx, tenant); err != nil {
 				return err

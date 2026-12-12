@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"go.yaml.in/yaml/v3"
+
+	lanepkg "github.com/truvity/gemaal/pkg/lane"
 )
 
 // DefaultLabelDomain prefixes the ledger labels; a deployment may brand
@@ -453,6 +455,85 @@ func (c *Cluster) UninstallPair(ctx context.Context, tenant Tenant) error {
 	}
 
 	return nil
+}
+
+// LaneUninstall is what UninstallLane did: the releases it removed, in
+// order, and the releases that mention the lane but that the lane grammar
+// does not attribute to it, which it left alone.
+type LaneUninstall struct {
+	Removed       []string
+	NotAttributed []string
+}
+
+// UninstallLane removes every helm release of the lane in the namespace:
+// the application releases first, then every -infra release, then every
+// -db release last (a lane can hold more than one database release, for
+// example <slot>-<lane>-db next to <component>-<lane>-db). It STOPS at the
+// first failure, and the error names the releases that were kept, for the
+// same reason as UninstallPair: an application that did not uninstall may
+// still be connected, so its infrastructure and databases stay.
+//
+// The releases are found by listing the namespace's helm release Secrets
+// by label (metadata only, never a Secret's data) and attributing each by
+// lane.FromRelease. A release the grammar does not attribute to the lane
+// is never touched: another lane's releases are not mentioned, but a
+// release that carries the lane's name without being attributed to it (the
+// bare lane name, or a name like us-<lane>-atoom-db) is reported in
+// NotAttributed. A lane with no releases is not an error.
+func (c *Cluster) UninstallLane(ctx context.Context, namespace, laneName string) (LaneUninstall, error) {
+	var report LaneUninstall
+
+	if err := lanepkg.Validate(laneName); err != nil {
+		return report, err
+	}
+
+	secrets, err := c.releaseSecrets(ctx, namespace, "owner=helm", func(string) bool { return true })
+	if err != nil {
+		return report, err
+	}
+
+	var apps, infras, dbs []string
+
+	for _, s := range secrets {
+		l, ok := lanepkg.FromRelease(s.release)
+
+		switch {
+		case ok && l.Name == laneName:
+			switch {
+			case strings.HasSuffix(s.release, lanepkg.InfraSuffix):
+				infras = append(infras, s.release)
+			case strings.HasSuffix(s.release, lanepkg.DBSuffix):
+				dbs = append(dbs, s.release)
+			default:
+				apps = append(apps, s.release)
+			}
+		case !ok && mentionsLane(s.release, laneName):
+			report.NotAttributed = append(report.NotAttributed, s.release)
+		}
+	}
+
+	order := append(append(apps, infras...), dbs...)
+
+	for i, release := range order {
+		if err := c.Uninstall(ctx, namespace, release); err != nil {
+			kept := ""
+			if rest := order[i+1:]; len(rest) > 0 {
+				kept = " (later releases kept: " + strings.Join(rest, ", ") + ")"
+			}
+
+			return report, fmt.Errorf("uninstall %s%s: %w", release, kept, err)
+		}
+
+		report.Removed = append(report.Removed, release)
+	}
+
+	return report, nil
+}
+
+// mentionsLane reports whether the lane's name appears in a release name
+// as whole hyphen-separated segments.
+func mentionsLane(release, laneName string) bool {
+	return strings.Contains("-"+release+"-", "-"+laneName+"-")
 }
 
 // ClusterValuesFile writes the opaque per-cluster values from

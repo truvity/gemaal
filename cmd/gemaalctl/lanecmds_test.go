@@ -101,6 +101,11 @@ func TestUpFreshRemovesTheTenantThenInstallsFromEmpty(t *testing.T) {
 
 	s := stubTheRunner(t)
 	s.on("helm version", "v4.3.0")
+	// The lane holds a second database release next to the ring's own, and
+	// the namespace holds another lane's and a bare-lane release.
+	s.on("kubectl get secrets", releaseSecretTable(
+		"myapp-ci-424242-db", "myapp-ci-424242", "atoom-ci-424242-db", "myapp-ci-424242-infra",
+		"myapp-ci-99", "ci-424242"))
 
 	out, err := runCLI(t, "up", "--fresh", "--config", writeLanesYAML(t, ""), "--app", "myapp",
 		"--chart", "app.tgz", "--infra-chart", "infra.tgz", "--db-chart", "db.tgz")
@@ -126,11 +131,16 @@ func TestUpFreshRemovesTheTenantThenInstallsFromEmpty(t *testing.T) {
 		}
 	}
 
-	assert.Equal(t, []string{"myapp-ci-424242", "myapp-ci-424242-infra", "myapp-ci-424242-db"}, removed)
+	assert.Equal(t, []string{"myapp-ci-424242", "myapp-ci-424242-infra", "atoom-ci-424242-db", "myapp-ci-424242-db"}, removed,
+		"the whole lane goes, databases last; another lane's release stays")
 	assert.Equal(t, []string{"myapp-ci-424242-db", "myapp-ci-424242-infra", "myapp-ci-424242"}, installed)
 	assert.Less(t, lastUninstall, firstInstall, "the removal is finished before the install starts")
 	assert.Contains(t, calls[lastUninstall], "--namespace acme-shop-customer-test")
-	assert.Contains(t, out, "removed acme-shop-customer-test/myapp-ci-424242")
+	assert.Contains(t, out, "removed acme-shop-customer-test/myapp-ci-424242\n")
+	assert.Contains(t, out, "removed acme-shop-customer-test/atoom-ci-424242-db\n")
+	assert.Contains(t, out, "acme-shop-customer-test/ci-424242: not attributed, kept")
+	assert.NotContains(t, out, "myapp-ci-99")
+	assert.Contains(t, out, "installing from empty")
 }
 
 func TestUpNeedsLaneModeAndAFailedRemovalStopsTheInstall(t *testing.T) {
@@ -143,6 +153,7 @@ func TestUpNeedsLaneModeAndAFailedRemovalStopsTheInstall(t *testing.T) {
 	require.ErrorContains(t, err, "up acts on a lane")
 	assert.Empty(t, s.calls, "nothing ran")
 
+	s.on("kubectl get secrets", releaseSecretTable("myapp-emp-jdoe"))
 	s.failOn("helm uninstall", errors.New("boom"))
 
 	_, err = runCLI(t, "up", "--fresh", "--config", writeLanesYAML(t, ""), "--app", "myapp", "--chart", "app.tgz")
