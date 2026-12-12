@@ -23,6 +23,7 @@ gemaalctl install       [--chart …] [--infra-chart …] [--db-chart …] [--tt
 gemaalctl up      [--fresh] [install flags]  # lane: install or reuse (wakes a slept lane); --fresh removes the tenant first
 gemaalctl status  [--server …]        # lane: awake/asleep/held, age, TTL left, hold-until
 gemaalctl url     [--installs-domain …] [--role …] [--all]  # lane: https://<lane>.<installs domain>
+gemaalctl open    [--token-command … | --token-stdin]  # lane: browser via a loopback proxy adding the gate header; token in memory only
 gemaalctl uninstall                  # ring: <release>, then <release>-infra, then <release>-db
 gemaalctl decommission               # explicit end-of-life, NOW
 gemaalctl sleep   [--hold …]         # lane: keep-until hold, zero replicas, CNPG hibernation; nothing deleted
@@ -53,6 +54,11 @@ That is the whole of it. In particular:
   `--installs-domain` / `GEMAAL_INSTALLS_DOMAIN` / `installsDomain` in
   gemaal.yaml, else from the ConfigMap `gemaal-lanes` the installation
   publishes in its test namespace; it never guesses a host.
+- `open` never writes, prints or passes the gate token anywhere: it is read
+  from `--token-command` (run without a shell, re-run near expiry),
+  `--token-stdin` or `GEMAAL_GATE_TOKEN`, held in memory, and added as a
+  header by a proxy on `127.0.0.1` that the browser is pointed at. It runs
+  until interrupted. Never put a token in a flag value, a URL or a file.
 - To keep an awake lane longer, use `extend` (`--namespace`, `--release`,
   `--for`); there is no separate `hold` verb.
 - `sleep` and `wake` take the same tenant flags as `install` (plus
