@@ -86,6 +86,10 @@ func upCommand() *cli.Command {
 					return err
 				}
 
+				if _, err := expandInstallSets(cmd, tenant); err != nil {
+					return err
+				}
+
 				cluster := &harness.Cluster{Kubecontext: opts.Kubecontext, Kubeconfig: opts.Kubeconfig, Runner: newRunner()}
 
 				if err := removeLane(ctx, cmd.Root().Writer, cluster, tenant, "removed"); err != nil {
