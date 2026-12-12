@@ -61,41 +61,6 @@ func TestSetPlaceholderKeyIsNeverExpanded(t *testing.T) {
 	assert.Equal(t, "{bogus}=x", got)
 }
 
-func TestSetPlaceholderUnknownTokenIsRefusedNamingIt(t *testing.T) {
-	clearTenantEnv(t)
-
-	for _, flag := range []string{"--set", "--infra-set", "--app-set", "--db-set"} {
-		s := stubTheRunner(t)
-
-		_, err := runCLI(t, "install", "-n", "emp-jdoe", "-r", "myapp",
-			"--chart", "app.tgz", "--infra-chart", "infra.tgz", "--db-chart", "db.tgz", flag, "k=x-{cluster}-y")
-		require.ErrorContains(t, err, "{cluster}", flag)
-		require.ErrorContains(t, err, flag, "the error names the flag")
-		assert.Empty(t, s.calls, "refused before helm runs")
-	}
-}
-
-func TestSetPlaceholderUnterminatedTokenIsRefused(t *testing.T) {
-	_, err := expandSetEntry("set", "k=a{lane", harness.Tenant{Lane: "emp-jdoe"})
-	require.ErrorContains(t, err, `unterminated placeholder "{lane"`)
-}
-
-func TestSetPlaceholderDoubleBraceIsALiteralBrace(t *testing.T) {
-	tenant := harness.Tenant{Namespace: "ns", Release: "rel"}
-
-	got, err := expandSetEntry("set", "k={{release}", tenant)
-	require.NoError(t, err)
-	assert.Equal(t, "k={release}", got, "{{ escapes the placeholder")
-
-	got, err = expandSetEntry("set", "k=tolerations={{a,b}", tenant)
-	require.NoError(t, err)
-	assert.Equal(t, "k=tolerations={a,b}", got, "a helm list literal survives with {{")
-
-	got, err = expandSetEntry("set", "k={{{release}", tenant)
-	require.NoError(t, err)
-	assert.Equal(t, "k={rel", got, "{{ then {release}")
-}
-
 func TestSetPlaceholderLaneOutsideLaneModeIsRefusedNamingTheFlag(t *testing.T) {
 	clearTenantEnv(t)
 
@@ -112,7 +77,7 @@ func TestSetWithoutPlaceholdersIsPassedByteForByte(t *testing.T) {
 	tenant := harness.Tenant{Namespace: "ns", Release: "rel", Lane: "emp-jdoe"}
 
 	for _, entry := range []string{
-		"a=b", "a=", "a", "a=b=c", "k=}x}", "k=x y\\,z", "k=https://h/p?q=1&r=2", "k=héllo",
+		"a=b", "a=", "a", "a=b=c", "k=}x}", "k=x y\\,z", "k=https://h/p?q=1&r=2", "k=h\u00e9llo",
 	} {
 		got, err := expandSetEntry("set", entry, tenant)
 		require.NoError(t, err, entry)
@@ -125,18 +90,74 @@ func TestSetWithoutPlaceholdersIsPassedByteForByte(t *testing.T) {
 	assert.Equal(t, "a=rel=c", got)
 }
 
-func TestUpFreshRefusesABadPlaceholderBeforeRemovingAnything(t *testing.T) {
+func TestSetHelmListLiteralsPassByteForByte(t *testing.T) {
+	for _, tenant := range []harness.Tenant{
+		{Namespace: "ns", Release: "rel", Lane: "emp-jdoe"},
+		{Namespace: "ns", Release: "rel"},
+	} {
+		for _, entry := range []string{
+			"clientCertificate.additionalOutputFormats={DER}",
+			"a={a,b}",
+			"a={DER,PEM}",
+			"a={}",
+		} {
+			got, err := expandSetEntry("set", entry, tenant)
+			require.NoError(t, err, entry)
+			assert.Equal(t, entry, got, "a helm list literal is not a placeholder")
+		}
+	}
+}
+
+func TestSetOtherBracesPassByteForByte(t *testing.T) {
+	tenant := harness.Tenant{Namespace: "ns", Release: "rel", Lane: "emp-jdoe"}
+
+	for _, entry := range []string{
+		"k={cluster}", "k={x}", "k={Lane}", "k={ lane }", "k={lane", "k=lane}", "k={", "k={{", "k=}{", "k={{x}}",
+	} {
+		got, err := expandSetEntry("set", entry, tenant)
+		require.NoError(t, err, entry)
+		assert.Equal(t, entry, got, "only {lane}, {release} and {namespace} expand; {cluster} is not a placeholder")
+	}
+}
+
+func TestSetPlaceholderMixedWithAListExpandsOnlyThePlaceholder(t *testing.T) {
+	tenant := harness.Tenant{Namespace: "ns", Release: "rel", Lane: "emp-abcde"}
+
+	got, err := expandSetEntry("set", "n={release}-pg,{a,b}", tenant)
+	require.NoError(t, err)
+	assert.Equal(t, "n=rel-pg,{a,b}", got)
+
+	got, err = expandSetEntry("set", "a={lane}-x", tenant)
+	require.NoError(t, err)
+	assert.Equal(t, "a=emp-abcde-x", got, "{lane} expands in lane mode")
+
+	got, err = expandSetEntry("set", "a={lane}-{namespace}-{lane}", tenant)
+	require.NoError(t, err)
+	assert.Equal(t, "a=emp-abcde-ns-emp-abcde", got, "every occurrence expands")
+}
+
+func TestUpFreshRefusesABadSetFlagBeforeRemovingAnything(t *testing.T) {
 	clearTenantEnv(t)
 	t.Setenv(identity.EnvEmail, "j.doe@example.com")
 
+	// {lane} outside lane mode (here -n/-r name a standing install).
 	s := stubTheRunner(t)
 	s.on("helm version", "v4.3.0")
 	s.on("kubectl get secrets", releaseSecretTable("myapp-emp-jdoe"))
 
-	_, err := runCLI(t, "up", "--fresh", "--config", writeLanesYAML(t, ""), "--app", "myapp",
-		"--chart", "app.tgz", "--set", "k={nope}")
-	require.ErrorContains(t, err, "{nope}")
-	assert.Equal(t, -1, indexWith(s.joined(), "helm uninstall"), "the lane is not removed for a bad placeholder")
+	_, err := runCLI(t, "install", "-n", "emp-jdoe", "-r", "myapp", "--chart", "app.tgz", "--set", "k={lane}")
+	require.ErrorContains(t, err, "--set k: {lane} needs lane mode")
+	assert.Empty(t, s.calls, "install refuses before helm runs")
+
+	// up --fresh in lane mode: a flag mistake that is checked before the removal.
+	s = stubTheRunner(t)
+	s.on("helm version", "v4.3.0")
+	s.on("kubectl get secrets", releaseSecretTable("myapp-emp-jdoe"))
+
+	_, err = runCLI(t, "up", "--fresh", "--config", writeLanesYAML(t, ""), "--app", "myapp",
+		"--chart", "app.tgz", "--infra-set", "k=v")
+	require.ErrorContains(t, err, "--infra-set needs --infra-chart")
+	assert.Equal(t, -1, indexWith(s.joined(), "helm uninstall"), "the lane is not removed for a bad flag")
 }
 
 // {release}-infra-pg must fit Kubernetes' 63 characters for the longest
