@@ -135,6 +135,16 @@ func TestParseValidation(t *testing.T) {
 			wantErr: "not a valid RFC1123 label",
 		},
 		{
+			name:    "app that is not a component name",
+			yaml:    "app: My_App",
+			wantErr: "app:",
+		},
+		{
+			name:    "app that starts with a digit",
+			yaml:    "app: 1shop",
+			wantErr: "not a valid name",
+		},
+		{
 			name:    "server without a scheme",
 			yaml:    "server: gemaal.gemaal-system.svc:8080",
 			wantErr: "http:// or https:// scheme",
@@ -267,4 +277,14 @@ func TestParseInstallsDomain(t *testing.T) {
 	cfg, err = Parse([]byte("lanes: true"))
 	require.NoError(t, err)
 	assert.Empty(t, cfg.InstallsDomain)
+}
+
+func TestParseApp(t *testing.T) {
+	cfg, err := Parse([]byte("app: shop-api"))
+	require.NoError(t, err)
+	assert.Equal(t, "shop-api", cfg.App)
+
+	cfg, err = Parse([]byte("lanes: false"))
+	require.NoError(t, err)
+	assert.Empty(t, cfg.App)
 }

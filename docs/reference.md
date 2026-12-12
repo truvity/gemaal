@@ -57,6 +57,11 @@ Each rung explicit, first hit wins.
 `Options.Release` → `GEMAAL_RELEASE` → CI (`r{run}-a{attempt}`) →
 `Options.App`
 
+**App** (`gemaalctl`)
+`--app` → `GEMAAL_APP` → `app` in gemaal.yaml. The gemaal.yaml value follows
+the grammar of an app name (a lowercase RFC 1123 label starting with a
+letter) and is refused at load time when it does not.
+
 **Lane mode** (opt-in: `lanes: true` in gemaal.yaml, `GEMAAL_LANES=true`,
 `--lanes`, `Options.Lanes`; `--lanes=false` or `GEMAAL_LANES=false`
 switches a committed `lanes: true` off for one run, and a malformed

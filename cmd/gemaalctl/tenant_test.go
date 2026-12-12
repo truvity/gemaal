@@ -616,3 +616,60 @@ func TestInstallInfraVersionWithoutInfraChartIsRefused(t *testing.T) {
 	require.ErrorContains(t, err, "--infra-version needs --infra-chart")
 	assert.Empty(t, s.calls)
 }
+
+func writeAppYAML(t *testing.T, app string) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "gemaal.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("app: "+app+"\n"), 0o600))
+
+	return path
+}
+
+func TestAppKeyOfGemaalYAMLIsTheDefaultApp(t *testing.T) {
+	clearTenantEnv(t)
+	stubTheRunner(t)
+	t.Setenv("GEMAAL_APP", "")
+
+	out, err := runCLI(t, "whoami", "--config", writeAppYAML(t, "fromconfig"), "-n", "emp-jdoe")
+	require.NoError(t, err)
+	assert.Contains(t, out, "release:   fromconfig")
+}
+
+func TestAppPrecedenceFlagThenEnvThenConfig(t *testing.T) {
+	clearTenantEnv(t)
+	stubTheRunner(t)
+
+	cfg := writeAppYAML(t, "fromconfig")
+
+	t.Setenv("GEMAAL_APP", "fromenv")
+
+	out, err := runCLI(t, "whoami", "--config", cfg, "-n", "emp-jdoe")
+	require.NoError(t, err)
+	assert.Contains(t, out, "release:   fromenv", "GEMAAL_APP beats gemaal.yaml")
+
+	out, err = runCLI(t, "whoami", "--config", cfg, "-n", "emp-jdoe", "--app", "fromflag")
+	require.NoError(t, err)
+	assert.Contains(t, out, "release:   fromflag", "--app beats GEMAAL_APP and gemaal.yaml")
+}
+
+func TestAppKeyServesInstall(t *testing.T) {
+	clearTenantEnv(t)
+	t.Setenv("GEMAAL_APP", "")
+
+	s := stubTheRunner(t)
+
+	_, err := runCLI(t, "install", "--config", writeAppYAML(t, "fromconfig"), "-n", "emp-jdoe", "--chart", "app.tgz")
+	require.NoError(t, err)
+	require.Len(t, s.calls, 1)
+	assert.Contains(t, s.joined()[0], "--install fromconfig app.tgz")
+}
+
+func TestBadAppKeyIsRefused(t *testing.T) {
+	clearTenantEnv(t)
+	stubTheRunner(t)
+
+	_, err := runCLI(t, "whoami", "--config", writeAppYAML(t, "Bad_App"), "-n", "emp-jdoe")
+	require.ErrorContains(t, err, "app:")
+	require.ErrorContains(t, err, "Bad_App")
+}

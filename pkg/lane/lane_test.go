@@ -224,3 +224,13 @@ func TestValidateInstallsDomain(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateComponent(t *testing.T) {
+	for _, ok := range []string{"shop", "shop-api", "a1", "a"} {
+		assert.NoError(t, lane.ValidateComponent(ok), ok)
+	}
+
+	for _, bad := range []string{"", "1shop", "Shop", "shop_api", "shop-", "-shop", "shop.api"} {
+		assert.Error(t, lane.ValidateComponent(bad), bad)
+	}
+}

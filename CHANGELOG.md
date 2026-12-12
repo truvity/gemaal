@@ -21,6 +21,9 @@ notes](https://github.com/truvity/gemaal/releases) and the git history.
   for an OCI chart reference) and `--infra-version` the infra chart's,
   defaulting to `--version` since one product usually versions both together.
   `--db-version` is unchanged. With neither set, helm gets no `--version`.
+- **`app:` key in gemaal.yaml:** the default for `--app` when neither the flag
+  nor `GEMAAL_APP` is set (precedence: `--app`, `GEMAAL_APP`, then gemaal.yaml).
+  It is checked with the same name grammar as `--app` when the file loads.
 
 ## v0.30.0
 

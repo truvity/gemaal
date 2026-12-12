@@ -59,7 +59,7 @@ func tenantFlags() []cli.Flag {
 		},
 		&cli.StringFlag{
 			Name:    "app",
-			Usage:   "application name: the release of a standing employee install",
+			Usage:   "application name: the release of a standing employee install (default: env GEMAAL_APP, then app in gemaal.yaml)",
 			Sources: cli.EnvVars("GEMAAL_APP"),
 		},
 		&cli.StringFlag{
@@ -115,7 +115,7 @@ func tenantOptions(cmd *cli.Command) (harness.Options, *gemaalcfg.Config, error)
 		Kubeconfig:        cmd.String("kubeconfig"),
 		Namespace:         cmd.String("namespace"),
 		Release:           cmd.String("release"),
-		App:               cmd.String("app"),
+		App:               appName(cmd, cfg),
 		PersonalNamespace: cmd.String("personal-namespace"),
 		Lanes:             lanes,
 		Lane:              cmd.String("lane"),
@@ -123,6 +123,16 @@ func tenantOptions(cmd *cli.Command) (harness.Options, *gemaalcfg.Config, error)
 		Config:            cfg,
 		IdentityRunner:    newRunner(),
 	}, cfg, nil
+}
+
+// appName is the application name: --app, else GEMAAL_APP (both are the
+// flag's value), else the app key of gemaal.yaml.
+func appName(cmd *cli.Command, cfg *gemaalcfg.Config) string {
+	if app := cmd.String("app"); app != "" {
+		return app
+	}
+
+	return cfg.App
 }
 
 func whoamiCommand() *cli.Command {
@@ -467,7 +477,7 @@ func runBuildHook(
 ) error {
 	project := cmd.String("project")
 	if project == "" {
-		project = cmd.String("app")
+		project = appName(cmd, cfg)
 	}
 
 	hook := cfg.BuildHook(project)
