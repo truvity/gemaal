@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -57,6 +58,82 @@ func Cached(fetch TokenFunc, now func() time.Time) TokenFunc {
 		}
 
 		return token, nil
+	}
+}
+
+// CheckClaims compares, without verifying the signature, the iss and aud
+// claims of a JWT with what the gate expects: the issuer as the gate file
+// names it ("access.example.com" means "https://access.example.com") and
+// the audience. An empty expectation is not checked, and a token that is
+// not a JWT is not checked either (the gate decides). The error names the
+// claims, never the token.
+func CheckClaims(token, issuer, audience string) error {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 || (issuer == "" && audience == "") {
+		return nil
+	}
+
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	if err != nil {
+		return nil
+	}
+
+	var claims struct {
+		Iss string `json:"iss"`
+		Aud any    `json:"aud"`
+	}
+
+	if err := json.Unmarshal(raw, &claims); err != nil {
+		return nil
+	}
+
+	if issuer != "" {
+		want := issuer
+		if !strings.Contains(want, "://") {
+			want = "https://" + want
+		}
+
+		if strings.TrimRight(claims.Iss, "/") != strings.TrimRight(want, "/") {
+			return fmt.Errorf("the gate token's issuer is %q, the gate wants %q", claims.Iss, want)
+		}
+	}
+
+	if audience != "" && !hasAudience(claims.Aud, audience) {
+		return fmt.Errorf("the gate token's audience (aud) does not include %q", audience)
+	}
+
+	return nil
+}
+
+func hasAudience(aud any, want string) bool {
+	switch v := aud.(type) {
+	case string:
+		return v == want
+	case []any:
+		for _, a := range v {
+			if s, ok := a.(string); ok && s == want {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+// Checked wraps a source so that every token it returns passes
+// CheckClaims.
+func Checked(src TokenFunc, issuer, audience string) TokenFunc {
+	return func(ctx context.Context) (string, error) {
+		t, err := src(ctx)
+		if err != nil {
+			return "", err
+		}
+
+		if err := CheckClaims(t, issuer, audience); err != nil {
+			return "", err
+		}
+
+		return t, nil
 	}
 }
 

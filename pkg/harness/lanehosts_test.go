@@ -48,7 +48,8 @@ func TestParseLaneHosts(t *testing.T) {
 	// The gate header defaults when the installation names none.
 	h, err = ParseLaneHosts([]byte("hosts:\n  app: '{lane}.shop.example.com'\n"))
 	require.NoError(t, err)
-	assert.Equal(t, DefaultGateHeader, h.GateHeader())
+	assert.Equal(t, "Authorization", DefaultGateHeader)
+	assert.Equal(t, "Authorization", h.GateHeader(), "not X-Gate-Authorization: that is only what one installation publishes")
 }
 
 func TestParseLaneHostsRefuses(t *testing.T) {
