@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net"
@@ -24,6 +25,14 @@ import (
 )
 
 const gateSecret = "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ4In0.c2VjcmV0"
+
+// gateJWT is an unsigned JWT with the given claims (the client decodes, the
+// gate verifies).
+func gateJWT(claims string) string {
+	enc := base64.RawURLEncoding.EncodeToString
+
+	return enc([]byte(`{"alg":"none"}`)) + "." + enc([]byte(claims)) + ".c2lnbmF0dXJl"
+}
 
 // syncBuffer is a bytes.Buffer safe to read while the command writes.
 type syncBuffer struct {
@@ -210,7 +219,7 @@ func TestOpenProxiesWithTheGateHeaderAndKeepsTheTokenOutOfEverything(t *testing.
 	hosts, gates := up.seen()
 	require.Len(t, hosts, 1)
 	assert.Equal(t, "emp-jdoe.shop.example.com", hosts[0], "the lane host")
-	assert.Equal(t, "Bearer "+gateSecret+"|", gates[0], "the default gate header, bearer")
+	assert.Equal(t, "|Bearer "+gateSecret, gates[0], "the default gate header is Authorization, value bearer")
 
 	require.NoError(t, stop())
 
@@ -236,9 +245,11 @@ func TestOpenAsksTheInstallationForTheHeaderAudienceAndRole(t *testing.T) {
   app: '{lane}.shop.example.com'
   admin: '{lane}.admin.shop.example.com'
 gate:
+  issuer: access.example.com
   audience: devel:shop
-  header: Authorization
+  header: X-Gate-Authorization
 `)
+	t.Setenv(EnvGateToken, gateJWT(`{"iss":"https://access.example.com","aud":["other","devel:shop"]}`))
 
 	local, _, stop := runOpen(t, "", "--config", writeLanesYAML(t, ""), "--role", "admin", "--path", "/ui", "--no-browser")
 
@@ -248,7 +259,7 @@ gate:
 	hosts, gates := up.seen()
 	require.Len(t, hosts, 1)
 	assert.Equal(t, "emp-jdoe.admin.shop.example.com", hosts[0])
-	assert.Equal(t, "|Bearer "+gateSecret, gates[0], "the installation's header")
+	assert.Equal(t, "Bearer "+os.Getenv(EnvGateToken)+"|", gates[0], "the installation's own header")
 
 	require.NoError(t, stop())
 }
@@ -259,7 +270,8 @@ func TestOpenTokenCommandIsRunWithTheAudienceAndWithoutAShell(t *testing.T) {
 
 	up := startUpstream(t)
 	s := stubTheRunner(t)
-	s.on("minttoken --audience devel:shop", "Bearer "+gateSecret+"\n")
+	minted := gateJWT(`{"aud":"devel:shop"}`)
+	s.on("minttoken --audience devel:shop", "Bearer "+minted+"\n")
 
 	local, out, stop := runOpen(t, "", "--config", writeLanesYAML(t, ""), "--installs-domain", "shop.example.com",
 		"--gate-audience", "devel:shop", "--token-command", "minttoken --audience {audience}", "--no-browser")
@@ -268,7 +280,7 @@ func TestOpenTokenCommandIsRunWithTheAudienceAndWithoutAShell(t *testing.T) {
 	fetch(t, local)
 
 	_, gates := up.seen()
-	assert.Equal(t, []string{"Bearer " + gateSecret + "|", "Bearer " + gateSecret + "|"}, gates)
+	assert.Equal(t, []string{"|Bearer " + minted, "|Bearer " + minted}, gates)
 
 	require.NoError(t, stop())
 
@@ -283,7 +295,45 @@ func TestOpenTokenCommandIsRunWithTheAudienceAndWithoutAShell(t *testing.T) {
 	}
 
 	assert.Equal(t, 1, n, "the opaque token is kept for a few minutes, not minted per request")
-	assert.NotContains(t, out.String(), gateSecret)
+	assert.NotContains(t, out.String(), minted)
+}
+
+func TestOpenRefusesATokenForAnotherIssuerOrAudienceBeforeListening(t *testing.T) {
+	const published = `hosts:
+  app: '{lane}.shop.example.com'
+gate:
+  issuer: access.example.com
+  audience: devel:shop
+`
+
+	tests := []struct{ name, claims, want string }{
+		{"another audience", `{"iss":"https://access.example.com","aud":"devel:other"}`, `audience (aud) does not include "devel:shop"`},
+		{"another issuer", `{"iss":"https://elsewhere.example.com","aud":"devel:shop"}`, `the gate wants "https://access.example.com"`},
+		{"no claims", `{"sub":"x"}`, "the gate wants"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			openEnv(t)
+
+			bad := gateJWT(tc.claims)
+			t.Setenv(EnvGateToken, bad)
+			stubBrowser(t)
+
+			s := stubTheRunner(t)
+			s.on("kubectl get configmap gemaal-lanes", published)
+
+			var out bytes.Buffer
+
+			cmd := newCommand()
+			cmd.Writer = &out
+
+			err := cmd.Run(context.Background(), []string{"gemaalctl", "open", "--config", writeLanesYAML(t, "")})
+			require.ErrorContains(t, err, tc.want)
+			assert.NotContains(t, err.Error(), bad, "the token is not in the error")
+			assert.NotContains(t, out.String(), "serving")
+		})
+	}
 }
 
 func TestOpenTokenFromStdin(t *testing.T) {

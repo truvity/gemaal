@@ -307,3 +307,96 @@ func TestExpiry(t *testing.T) {
 		assert.False(t, ok, bad)
 	}
 }
+
+func TestWhenTheGateHeaderIsAuthorizationAPageBearerIsRefusedNotStripped(t *testing.T) {
+	up := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, r.Header.Get("Authorization"))
+	}))
+	t.Cleanup(up.Close)
+
+	target, err := url.Parse(up.URL)
+	require.NoError(t, err)
+
+	ln, err := gateproxy.Listen(0)
+	require.NoError(t, err)
+
+	var stderr strings.Builder
+
+	p := &gateproxy.Proxy{
+		Target: target, Header: "Authorization", Token: gateproxy.Static(secret),
+		Transport: up.Client().Transport, Stderr: &stderr,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+
+	go func() { done <- p.Serve(ctx, ln) }()
+
+	defer func() {
+		cancel()
+		require.NoError(t, <-done)
+	}()
+
+	local := ln.Addr().String()
+
+	// A request with no Authorization of its own gets the gate token.
+	req, err := http.NewRequest(http.MethodGet, "http://"+local+"/", nil)
+	require.NoError(t, err)
+
+	resp, body := get(t, req)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "Bearer "+secret, body)
+	assert.Empty(t, stderr.String())
+
+	// One that carries the app's own is refused, with the reason: neither
+	// passed through nor silently replaced.
+	req, err = http.NewRequest(http.MethodPost, "http://"+local+"/api", nil)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer the-apps-own")
+
+	resp, body = get(t, req)
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	assert.Contains(t, body, "gate uses the Authorization header")
+	assert.Contains(t, body, "gate_token_header")
+	assert.NotContains(t, body, "the-apps-own")
+	assert.NotContains(t, body, secret)
+	assert.Contains(t, stderr.String(), "gemaalctl open: refused POST /api")
+	assert.Contains(t, stderr.String(), "gate_token_header")
+	assert.NotContains(t, stderr.String(), secret)
+	assert.NotContains(t, stderr.String(), "the-apps-own")
+}
+
+func TestCheckClaims(t *testing.T) {
+	enc := base64.RawURLEncoding.EncodeToString
+	mk := func(claims string) string { return enc([]byte(`{"alg":"none"}`)) + "." + enc([]byte(claims)) + ".sig" }
+
+	const issuer, aud = "access.example.com", "devel:shop"
+
+	tests := []struct {
+		name, token, issuer, aud, wantErr string
+	}{
+		{"matches", mk(`{"iss":"https://access.example.com","aud":"devel:shop"}`), issuer, aud, ""},
+		{"audience in a list", mk(`{"iss":"https://access.example.com","aud":["x","devel:shop"]}`), issuer, aud, ""},
+		{"issuer with a trailing slash", mk(`{"iss":"https://access.example.com/","aud":"devel:shop"}`), issuer, aud, ""},
+		{"issuer already a URL", mk(`{"iss":"https://access.example.com","aud":"devel:shop"}`), "https://access.example.com", aud, ""},
+		{"wrong issuer", mk(`{"iss":"https://other.example.com","aud":"devel:shop"}`), issuer, aud, "the gate wants"},
+		{"bare issuer host is not the URL", mk(`{"iss":"access.example.com","aud":"devel:shop"}`), issuer, aud, "the gate wants"},
+		{"wrong audience", mk(`{"iss":"https://access.example.com","aud":"devel:x"}`), issuer, aud, "does not include"},
+		{"no audience", mk(`{"iss":"https://access.example.com"}`), issuer, aud, "does not include"},
+		{"audience only expected", mk(`{"aud":"devel:shop"}`), "", aud, ""},
+		{"nothing expected", mk(`{}`), "", "", ""},
+		{"not a JWT is the gate's to judge", "opaque-token", issuer, aud, ""},
+	}
+
+	for _, tc := range tests {
+		err := gateproxy.CheckClaims(tc.token, tc.issuer, tc.aud)
+		if tc.wantErr == "" {
+			require.NoError(t, err, tc.name)
+
+			continue
+		}
+
+		require.ErrorContains(t, err, tc.wantErr, tc.name)
+		assert.NotContains(t, err.Error(), tc.token, tc.name)
+	}
+}

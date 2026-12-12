@@ -38,8 +38,9 @@ const LanePlaceholder = "{lane}"
 const DefaultRole = "app"
 
 // DefaultGateHeader is the header a gate token travels in when the
-// installation does not name one.
-const DefaultGateHeader = "X-Gate-Authorization"
+// installation does not name one. A dedicated header such as
+// X-Gate-Authorization is only what an installation chooses to publish.
+const DefaultGateHeader = "Authorization"
 
 // LaneGate is the gate in front of the lane hosts.
 type LaneGate struct {

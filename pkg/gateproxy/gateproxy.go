@@ -16,6 +16,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -34,10 +35,17 @@ type Proxy struct {
 	// Target is the lane's origin, https://<lane host>.
 	Target *url.URL
 
-	// Header is the gate's header name, e.g. X-Gate-Authorization. The
-	// value sent is "Bearer <token>"; an inbound header of the same name
-	// is dropped, so the page cannot supply its own.
+	// Header is the gate's header name, e.g. X-Gate-Authorization or
+	// Authorization. The value sent is "Bearer <token>". With a dedicated
+	// header an inbound header of the same name is replaced, so the page
+	// cannot supply its own. With Authorization the gate token takes the
+	// app's own header, so a request that carries one is refused (400),
+	// neither passed through nor silently dropped.
 	Header string
+
+	// Stderr gets the one-line reason a request was refused; discarded
+	// when nil.
+	Stderr io.Writer
 
 	// Token supplies the token.
 	Token TokenFunc
@@ -46,6 +54,11 @@ type Proxy struct {
 	// when nil.
 	Transport http.RoundTripper
 }
+
+// GateUsesAuthorizationMessage is why a request with its own Authorization
+// header is refused when the gate's header is Authorization.
+const GateUsesAuthorizationMessage = "this installation's gate uses the Authorization header, so the app's own bearer " +
+	"cannot also pass through gemaalctl open; the installation needs a dedicated gate header (gate_token_header in its platform config)"
 
 // ValidToken reports whether s can ride in a header value: non-empty, a
 // single run of visible ASCII (a JWT is base64url and dots), bounded.
@@ -131,6 +144,16 @@ func (p *Proxy) Handler(local string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != local {
 			http.Error(w, "gemaalctl open: unexpected Host", http.StatusMisdirectedRequest)
+
+			return
+		}
+
+		if strings.EqualFold(p.Header, "Authorization") && r.Header.Get("Authorization") != "" {
+			http.Error(w, GateUsesAuthorizationMessage, http.StatusBadRequest)
+
+			if p.Stderr != nil {
+				_, _ = fmt.Fprintf(p.Stderr, "gemaalctl open: refused %s %s: %s\n", r.Method, r.URL.Path, GateUsesAuthorizationMessage)
+			}
 
 			return
 		}
