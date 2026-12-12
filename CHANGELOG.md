@@ -26,17 +26,12 @@ notes](https://github.com/truvity/gemaal/releases) and the git history.
   It is checked with the same name grammar as `--app` when the file loads.
 - **`{lane}`, `{release}` and `{namespace}` in `--set` values** of
   `gemaalctl install` and `up` (`--set`, `--infra-set`, `--app-set`,
-  `--db-set`): they expand, in the value only (after the first `=`), to the
-  resolved lane, application release (`<app>-<lane>`) and namespace. An
-  unknown `{...}` token is an error naming it, `{lane}` outside lane mode is an
-  error naming the flag, and `{{` is a literal `{`; a value without a `{` is
-  passed through unchanged. Values files are not touched.
-
-**Changed:**
-
-- A `{` in a `--set`, `--db-set`, `--infra-set` or `--app-set` value now
-  starts a placeholder, so a helm list literal is written `--set a={{x,y}`
-  (was `--set a={x,y}`); an unescaped one is refused, naming the flag and key.
+  `--db-set`): exactly these three tokens expand, in the value only (after the
+  first `=`), to the resolved lane, application release (`<app>-<lane>`) and
+  namespace. Every other brace passes as helm reads it, so helm list literals
+  such as `--set a={DER}` and `--set a={a,b}` work unchanged, and `{cluster}`
+  is not a placeholder. `{lane}` outside lane mode is an error naming the
+  flag. Values files are not touched.
 
 ## v0.30.0
 
