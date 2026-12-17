@@ -3,6 +3,10 @@
 One heading per release; full detail lives in the [release
 notes](https://github.com/truvity/gemaal/releases) and the git history.
 
+## v0.31.1
+
+- Dependency updates.
+
 ## v0.31.0
 
 **Added:**
